@@ -9,9 +9,14 @@ set -eu
 
 dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 
-# Uncomment to reach the router from other machines on the network. NOTE: with
-# no --api-key and the default CORS '*', that lets anything that can reach this
-# host drive the router and any MCP tools it was started with.
-# LLAMA_ARG_HOST=0.0.0.0; export LLAMA_ARG_HOST
+# Bind the router to every interface, so the homelab server's Odysseus can
+# reach it over the LAN; the tray itself still talks to it over 127.0.0.1.
+# Set explicitly rather than inherited, so it doesn't depend on
+# ~/.config/environment.d. NOTE: with no --api-key and the default CORS '*',
+# anything that can reach port 8080 here can drive the router and any MCP
+# tools it was started with — keep ufw limiting 8080 to the server. Set it
+# back to 127.0.0.1 for loopback only.
+LLAMA_ARG_HOST=0.0.0.0; export LLAMA_ARG_HOST
+LLAMA_ARG_PORT=8080; export LLAMA_ARG_PORT
 
 exec python3 "$dir/llama_tray.py" --start "$@"
