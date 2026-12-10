@@ -505,9 +505,9 @@ def _opencode_context():
 
 
 def configure_opencode():
-    """Point opencode at this server and give it the server's real context
-    limit, keeping the person's own model id. A .bak copy of the old config is
-    kept next to it."""
+    """Point opencode at this server, give it the server's real context limit
+    and the reasoning effort levels Strata serves, keeping the person's own
+    model id. A .bak copy of the old config is kept next to it."""
     try:
         rows = core._get("/v1/models").get("data") or []
     except (requests.RequestException, ValueError) as exc:
@@ -546,6 +546,16 @@ def configure_opencode():
         caps["input"] = inputs
     caps.setdefault("tools", True)
     caps.setdefault("output", ["text"])
+    # Reasoning effort: opencode turns the selected variant into the request's
+    # reasoning_effort, and Strata maps the word onto the template of whichever
+    # model it serves - none/low/medium/high/xhigh reach every family (Qwen4
+    # keeps low/high/xhigh and folds medium into high, Hy4 clamps, Inkling
+    # maps, Ling thinks on any level and off for none). The first three ids
+    # match what opencode builds on its own, so existing sessions keep
+    # resolving; xhigh and none are the additions. Written every time so the
+    # item stays the canonical wiring.
+    caps["reasoning"] = {"supported": True,
+                         "effort": ["none", "low", "medium", "high", "xhigh"]}
     entry["capabilities"] = caps
     if OPENCODE_CONFIG.exists():
         OPENCODE_CONFIG.with_suffix(".json.bak").write_text(
@@ -554,7 +564,7 @@ def configure_opencode():
     OPENCODE_CONFIG.write_text(json.dumps(cfg, indent=2) + "\n", encoding="utf-8")
     shown = str(was) if was is not None else "the 200000 default"
     print(f"tray: opencode configured - model {mid}, context {context} "
-          f"(was {shown}) in {OPENCODE_CONFIG}")
+          f"(was {shown}), effort none/low/medium/high/xhigh in {OPENCODE_CONFIG}")
 
 
 # ---- install
