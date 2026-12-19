@@ -71,6 +71,35 @@ Rectangle {
             }
         }
     }
+    property var hint: ({})
+    function label(n) {
+        if (!n) return "Unknown"
+        if (n === 1048576) return "1M"
+        return n % 1024 === 0 ? (n / 1024) + "K" : Number(n).toLocaleString(Qt.locale(), "f", 0)
+    }
+    function measure() {
+        if (!db || !visible || page !== 0) return
+        if (probe.running) { delay.restart(); return }
+        probe.input = JSON.stringify(draft)
+        probe.backend = key
+        probe.command = base.concat(["guidance", key, probe.input])
+        probe.running = true
+    }
+    onDraftChanged: { hint = {}; delay.restart() }
+    onPageChanged: if (page === 0) delay.restart()
+    Timer { id: delay; interval: 220; onTriggered: win.measure() }
+    Timer { interval: 10000; repeat: true; running: win.visible && win.page === 0; onTriggered: win.measure() }
+    Process {
+        id: probe
+        property string input
+        property string backend
+        stdout: SplitParser {
+            onRead: line => {
+                if (probe.backend === win.key && probe.input === JSON.stringify(win.draft))
+                    win.hint = JSON.parse(line).result || {}
+            }
+        }
+    }
     function pickModel(path) {
         let inherited = key === "strata" ? {context:"", resident:"", reserve:""} : {}
         draft = Object.assign({}, draft, inherited, {model:path})
@@ -86,7 +115,9 @@ Rectangle {
     readonly property var base: ["python3", script]
 
     function edit(field, value) {
-        draft[field] = value
+        let next = Object.assign({}, draft)
+        next[field] = value
+        draft = next
         message = ""
     }
     function selectBackend(k) {
@@ -117,12 +148,13 @@ Rectangle {
         if (visible) {
             if (!db) request("catalog")
             refresh()
+            delay.restart()
             forceActiveFocus()
-        } else { picker.close(); confirm.close(); choices.close() }
+        } else { tokens.close(); picker.close(); confirm.close(); choices.close() }
     }
     Shortcut {
         sequence: "Escape"
-        enabled: win.visible && !confirm.visible && !picker.visible && !choices.visible
+        enabled: win.visible && !tokens.visible && !confirm.visible && !picker.visible && !choices.visible
         onActivated: win.dismissed()
     }
     Timer { interval: 3500; running: win.visible; repeat: true; onTriggered: win.refresh() }
@@ -160,7 +192,7 @@ Rectangle {
                     preview.text = result
                     if (win.visible) confirm.open()
                 } else {
-                    if (["save","start","restart"].includes(win.operation))
+                    if (win.targetKey === win.key && ["save","start","restart"].includes(win.operation))
                         win.db.profiles[win.key] = Object.assign({}, win.draft)
                     win.message = result
                     win.refresh()
@@ -290,9 +322,9 @@ Rectangle {
             }
         }
         RowLayout {
-            spacing: 24
+            spacing: 16
             Repeater {
-                model: ["Server", "Get models", "Backends" + (win.updateCount ? "  · " + win.updateCount : ""), "Apps"]
+                model: ["Server", "Get models", "Backends" + (win.updateCount ? "  · " + win.updateCount : ""), "Apps", "Media"]
                 Button {
                     id: tab
                     enabled: !job.running && (win.hasEngines || index >= 2)
@@ -335,9 +367,7 @@ Rectangle {
                         placeholderText: win.key === "muse" ? "Default pulled checkpoint" : "Choose a model or enter a full path"
                         onTextEdited: {
                             win.edit("model", text.trim())
-                            if (win.key === "strata") {
-                                win.draft.context = ""; win.draft.resident = ""; win.draft.reserve = ""
-                            }
+                            if (win.key === "strata") win.draft = Object.assign({}, win.draft, {context:"", resident:"", reserve:""})
                         }
                         onEditingFinished: if (text.trim() === win.draft.model) win.draft = Object.assign({}, win.draft)
                     }
@@ -360,8 +390,16 @@ Rectangle {
                                 text: (win.draft[parent.modelData] || "") + "  ↻"
                                 onClicked: win.cycle(parent.modelData)
                             }
+                            Action {
+                                visible: ["context", "resident"].includes(parent.modelData)
+                                Layout.fillWidth: true
+                                readonly property string value: win.draft[parent.modelData] || (win.db.defaults[win.draft.model] || {})[parent.modelData] || ""
+                                text: (!value ? "Default" : value === "0" ? (parent.modelData === "resident" ? "All" : "Model") : win.label(Number(value))) + "  ▾"
+                                Accessible.name: win.db.labels[parent.modelData] + " " + text
+                                onClicked: tokens.choose(parent.modelData)
+                            }
                             Field {
-                                visible: !parent.choice
+                                visible: !parent.choice && !["context", "resident"].includes(parent.modelData)
                                 text: win.draft[parent.modelData] || ""
                                 placeholderText: parent.modelData === "vision" ? "Optional .ptn"
                                     : (win.db.defaults[win.draft.model] || {})[parent.modelData] || "Default"
@@ -372,9 +410,7 @@ Rectangle {
                 }
                 Caption {
                     Layout.fillWidth: true
-                    text: win.key === "muse" ? "Leave the model blank to use Muse’s selection."
-                        : win.key === "strata" ? "Blank fields inherit the profile. Set resident KV to 0 to keep all KV in VRAM."
-                        : "GPU layers accepts auto or a count. Context 0 uses the model default."
+                    text: win.hint.note ? tokens.summary : "Select context to see presets and memory estimates."
                     wrapMode: Text.WordWrap
                 }
                 Item { Layout.fillHeight: true }
@@ -545,12 +581,80 @@ Rectangle {
                 Caption { visible: !!win.db && !win.db.apps.length; text: "No supported apps found on PATH." }
                 Item { Layout.fillHeight: true }
             }
+            ColumnLayout {
+                spacing: 10
+                Repeater {
+                    model: ["comfy", "haru", "dust"]
+                    Rectangle {
+                        id: media
+                        required property string modelData
+                        readonly property bool dust: modelData === "dust"
+                        readonly property string backend: dust ? "comfy" : modelData
+                        readonly property var info: win.serverStates[backend] || {}
+                        Layout.fillWidth: true
+                        Layout.fillHeight: true
+                        Layout.preferredHeight: 1
+                        color: win.fill; radius: 12
+                        ColumnLayout {
+                            anchors.fill: parent; anchors.margins: 13
+                            RowLayout {
+                                Copy {
+                                    Layout.fillWidth: true; font.bold: true; font.pixelSize: 17
+                                    text: media.dust ? "Dust 9B  ·  3D" : media.backend === "haru" ? "Haru-4B  ·  Voice" : "ComfyUI  ·  Images"
+                                }
+                                Caption {
+                                    color: win.accent
+                                    text: media.dust ? (media.info.dust ? "Files installed" : "ComfyUI extension")
+                                        : !media.info.installed ? "Setup needed" : media.info.state + "  ·  :" + media.info.port
+                                }
+                            }
+                            Caption {
+                                Layout.fillWidth: true; wrapMode: Text.WordWrap
+                                text: media.dust ? (media.info.upgrade ? "Requires ComfyUI 0.47.0 or newer. Upgrade first, then install the nodes and 9B weights."
+                                    : "In ComfyUI, browse Templates → Extensions → comfyui_dust. Run dust_text_to_glb or dust_image_to_glb.")
+                                    : media.backend === "haru" ? "First start downloads weights. Record or upload 3 seconds to 3 minutes of clean speech you have permission to use."
+                                    : (media.info.version ? "Version " + media.info.version + "  ·  " : "") + "Load an image workflow and select its checkpoint."
+                            }
+                            RowLayout {
+                                Action {
+                                    visible: !media.dust
+                                    text: "Logs"; onClicked: win.request("logs", {}, media.backend)
+                                }
+                                Action {
+                                    visible: !media.dust && media.backend === "comfy" && !!media.info.installed && !!media.info.upgrade
+                                    enabled: !media.info.owned
+                                    text: "Upgrade"; onClicked: win.review("upgrade", "comfy")
+                                }
+                                Item { Layout.fillWidth: true }
+                                Action {
+                                    visible: !media.dust || !!media.info.dust
+                                    enabled: !!media.info.web_url
+                                    text: media.dust ? "Open ComfyUI ↗" : "Open Web UI ↗"
+                                    onClicked: Qt.openUrlExternally(media.info.web_url)
+                                }
+                                Action {
+                                    visible: !media.dust || !media.info.dust
+                                    enabled: media.dust ? !!media.info.installed && !media.info.upgrade && !media.info.owned : !!media.info.state
+                                    text: media.dust ? "Install Dust 9B" : !media.info.installed ? "Set up" : media.info.owned ? "Stop" : "Start"
+                                    active: media.dust || !media.info.owned
+                                    destructive: !active
+                                    onClicked: {
+                                        if (media.dust) win.review("dust", "comfy")
+                                        else if (!media.info.installed) win.review("install", media.backend)
+                                        else win.request(media.info.owned ? "stop" : "start", {}, media.backend)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
         Caption {
             Layout.fillWidth: true
             Layout.preferredHeight: 34
             maximumLineCount: 2; wrapMode: Text.Wrap
-            text: job.running ? "Working…" : win.message || (win.page === 3
+            text: job.running ? "Working…" : win.message || (win.page === 4 ? "Stop ComfyUI before installing Dust. Refresh after setup, then start the service." : win.page === 3
                 ? "Refresh to find newly installed apps."
                 : win.page === 2 ? (win.lastCheck ? "Last check " + win.lastCheck + "  ·  " : "") + "Checks every 12 hours."
                 : "Save keeps your edits. Start or restart applies them together.")
@@ -567,6 +671,97 @@ Rectangle {
         modal: true; focus: true
         Overlay.modal: Rectangle { color: Qt.rgba(win.scrim.r, win.scrim.g, win.scrim.b, 0.6) }
         background: Rectangle { color: win.fill; border.color: win.line; radius: 16 }
+    }
+    Sheet {
+        id: tokens
+        height: 450
+        property string field: "context"
+        readonly property bool kv: field === "resident"
+        readonly property var inherited: win.db ? win.db.defaults[win.draft.model] || {} : {}
+        readonly property int context: Number(win.draft.context || inherited.context || 0)
+        readonly property int limit: kv && context ? Math.min(context, win.hint.maximum || context) : win.hint.maximum || 0
+        readonly property int selected: Number(custom.text || inherited[field] || 0) || (kv ? context : win.key === "llama" ? limit : 0)
+        readonly property int resident: kv ? selected : win.key === "strata" ? Number(win.draft.resident || inherited.resident || 0) || selected : selected
+        readonly property string summary: (win.key === "muse" ? "Serving preset " : "Model max ") + win.label(win.hint.maximum)
+            + (win.hint.fit != null ? "  ·  Est. KV fit " + (win.hint.fit ? Math.floor(win.hint.fit / 1024) + "K" : "below 1K") : "")
+            + (win.hint.gpu ? "  ·  " + win.hint.gpu + " GiB VRAM free" : "  ·  VRAM unknown")
+        function choose(name) {
+            field = name
+            custom.text = win.draft[name] || ""
+            win.measure()
+            open()
+        }
+        ColumnLayout {
+            anchors.fill: parent; spacing: 10
+            Copy { text: tokens.kv ? "KV in VRAM" : "Context length"; font.bold: true; font.pixelSize: 21 }
+            Caption {
+                Layout.fillWidth: true; wrapMode: Text.WordWrap
+                text: tokens.kv ? "Keep recent tokens on the GPU, up to the context length. A smaller cache leaves more room for weights. All (0) uses the full context."
+                    : "Tokens shared by the prompt, chat history and reply. 8K suits short chats, 32K longer documents, 128K+ large projects."
+            }
+            Copy { text: tokens.summary; color: win.accent; Layout.fillWidth: true; wrapMode: Text.WordWrap }
+            Caption {
+                Layout.fillWidth: true; wrapMode: Text.WordWrap
+                text: (win.hint.ram ? win.hint.ram + " GiB RAM free. " : "") + (win.hint.note || "Checking memory…")
+                    + (win.hint.spill ? " RAM pressure may cause disk paging." : "")
+                    + (win.current.owned ? " Free memory excludes the running server." : "")
+            }
+            GridLayout {
+                columns: 5; rowSpacing: 6; columnSpacing: 6
+                Repeater {
+                    model: {
+                        let sizes = [2048,4096,8192,16384,32768,65536,131072,262144,524288,1048576].filter(n => !tokens.limit || n <= tokens.limit)
+                        if (tokens.limit && !sizes.includes(tokens.limit)) sizes.push(tokens.limit)
+                        return sizes
+                    }
+                    Action {
+                        required property int modelData
+                        Layout.fillWidth: true; Layout.preferredWidth: 1
+                        text: win.label(modelData)
+                        active: tokens.selected === modelData
+                        onClicked: custom.text = String(modelData)
+                    }
+                }
+            }
+            RowLayout {
+                Caption { text: "Exact tokens" }
+                Field {
+                    id: custom
+                    Accessible.name: "Exact tokens"
+                    placeholderText: tokens.inherited[tokens.field] || "Default"
+                    validator: IntValidator { bottom: 0; top: 2147483647 }
+                }
+                Action {
+                    text: tokens.kv ? "All" : win.key === "llama" ? "Model" : win.key === "strata" ? "Inherit" : "Default"
+                    onClicked: custom.text = tokens.kv || win.key === "llama" ? "0" : ""
+                }
+                Action { visible: tokens.kv; text: "Inherit"; onClicked: custom.text = "" }
+            }
+            Caption {
+                Layout.fillWidth: true; wrapMode: Text.WordWrap
+                color: tokens.selected > tokens.limit && tokens.limit || win.hint.fit != null && tokens.resident > win.hint.fit ? win.danger : win.soft
+                text: tokens.limit && tokens.selected > tokens.limit ? "Above the " + (tokens.kv ? "context" : "reported model limit") + "."
+                    : !tokens.kv && tokens.selected && tokens.resident > tokens.selected ? "Applying will reduce resident KV to match the shorter context."
+                    : win.hint.bytes && tokens.resident ? "Estimated KV " + (win.hint.bytes * tokens.resident / 1073741824).toFixed(2) + " GiB"
+                        + (win.hint.fit != null && tokens.resident > win.hint.fit ? " · Above the current estimate. Try a smaller cache." : "")
+                    : "Memory estimates are approximate."
+            }
+            Item { Layout.fillHeight: true }
+            RowLayout {
+                Action { text: "Cancel"; onClicked: tokens.close() }
+                Item { Layout.fillWidth: true }
+                Action {
+                    active: true; text: "Apply"
+                    enabled: (custom.text === "" ? win.key !== "llama" : /^[0-9]+$/.test(custom.text) && custom.acceptableInput && (tokens.kv || win.key === "llama" || Number(custom.text) > 0))
+                        && !(tokens.kv && tokens.context && tokens.selected > tokens.context)
+                    onClicked: {
+                        if (!tokens.kv && tokens.selected && tokens.resident > tokens.selected) win.edit("resident", String(tokens.selected))
+                        win.edit(tokens.field, custom.text)
+                        tokens.close()
+                    }
+                }
+            }
+        }
     }
     Sheet {
         id: picker

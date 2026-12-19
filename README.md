@@ -76,16 +76,62 @@ servers.
 | Strata | 8080 | Trusted run config, context, KV tokens resident in VRAM, VRAM reserve in MiB, parallel slots and queue limit |
 | Muse | 8000 | Selected checkpoint or local .pte/.ptn, context, sessions, prefix cache, DFlash and optional ROCm vision file |
 
-Selecting a Strata config resets the three memory overrides. Gray values show
-the file's defaults. Leave a field blank to inherit it. Resident KV of zero
+Click **Context tokens** or **KV in VRAM** for presets or an exact value.
+1K means 1,024 tokens. Context includes both input and output. For Strata,
+a smaller resident cache keeps fewer tokens on the GPU. Shortening context
+below the current resident count also lowers that count in the draft.
+Selecting a Strata config resets the three memory overrides. **Inherit** or a
+blank field follows the run config. **All** (resident KV of zero)
 removes the paging flag. Strata overrides go into a private launch copy beside
 the panel settings. The original setup JSON stays unchanged. Choose context
 lengths and cache modes supported by the selected engine and model.
 
 The panel binds servers to loopback. It controls only recognized
-`inference-panel-{llama,strata,muse}.service` user units. Closing the UI leaves
+`inference-panel-{llama,strata,muse,comfy,haru}.service` user units. Closing the UI leaves
 them running. Profiles live in `~/.config/inference-panel/settings.json`
 (or under `$XDG_CONFIG_HOME`).
+
+### Reading memory hints
+
+The visible Server tab samples available RAM and the most free VRAM on a
+single NVIDIA GPU every ten seconds. Running processes count against free
+memory, including the server you may be replacing. Estimates are advisory.
+
+- GGUF headers supply model context limits when available. For supported
+  transformer architectures the estimate includes all weight shards, 1.5 GiB
+  of runtime space and the selected KV precision. CPU KV uses a conservative
+  RAM budget. Partial offload can differ substantially.
+- Strata Qwen4-35B GGUF profiles use the KV format, parallel slots, reserve
+  and allowances for vision and speculation. With automatic expert streaming
+  the estimate assumes an 8 GiB GPU base for large trunks. RAM pressure can
+  still cause disk paging. The context limit and resident KV budget differ.
+- Known Muse Glimmer 1.5 CUDA variants show their serving preset. Unknown
+  limits and unsupported KV layouts are left unestimated.
+
+## Media services
+
+**Media** controls independent loopback servers. **Set up** and **Upgrade**
+preview terminal commands. Review the source and dependencies before running
+them. Setup uses Git and uv. Refresh once the terminal finishes. The panel
+looks for sibling directories named `ComfyUI` and `Haru` with a `venv` or
+`.venv`. Override them with `COMFYUI_SOURCE` and `HARU_SOURCE`.
+
+- **ComfyUI** runs on port 8188. Start it, open the web UI and load a workflow
+  with its required models. Upgrade uses a fast-forward Git pull and installs
+  the checkout's requirements in its environment.
+- **[Haru-4B](https://github.com/higurashi-ai/Haru)** runs on port 8998.
+  Allow about 12 GB of GPU memory. First start downloads the checkpoint.
+  Open the web UI, allow microphone access and record or upload a clean,
+  single-speaker reference you have permission to use (3 seconds to 3 minutes).
+- **[Dust 9B](https://github.com/Sandflow-ai/comfyui-dust)** runs inside
+  ComfyUI 0.47.0 or newer. Stop ComfyUI, upgrade if needed, refresh and
+  select **Install Dust 9B**. This installs third-party nodes, dependencies
+  and the default INT8 weights. The recipe checks for bubblewrap and uses
+  curl. Plan for 32 GB RAM and 12 GB or more VRAM on RTX 30 or newer.
+  Start ComfyUI and open Browse Templates → Extensions → comfyui_dust.
+  Choose `dust_text_to_glb` or `dust_image_to_glb` and press Run. Sand3D
+  executes generated Python in a separate process and downloads its own
+  environment on first use. Find GLBs in `ComfyUI/output/3d/`.
 
 ## Apps and backend updates
 
