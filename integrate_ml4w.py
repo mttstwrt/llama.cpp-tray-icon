@@ -110,7 +110,8 @@ Keywords=llama;Strata;Muse;inference;
 Terminal=false
 Categories=Utility;
 '''
-    files = {BAR / name: (HERE / 'panel' / name).read_text() for name in ('AiPanel.qml', 'AiButton.qml')}
+    # AiPanel and its components (all Ai*.qml) share the bar's directory module.
+    files = {BAR / path.name: path.read_text() for path in sorted((HERE / 'panel').glob('Ai*.qml'))}
     files.update({window: patch_bar(window.read_text()), CUSTOM: custom, DESKTOP: desktop})
     return {path: content for path, content in files.items() if not path.exists() or path.read_text() != content}
 

@@ -1,9 +1,12 @@
 # AI Control Panel for Linux
 
 Open the same QuickShell panel from your top bar, keyboard, application launcher
-or system tray. Choose a local backend, select a model and adjust its settings
-before starting it. Only detected backends appear on the Server and Get models
-tabs. **Backends** lists every supported installation.
+or system tray. **Home** shows GPU memory by service and a card for the chat
+engine, every image, 3D and voice service, and your AI apps. Start, stop or open
+a service from its card. Click a card for its page in the sidebar: **Chat**
+(local LLM engines), **Image**, **3D**, **Voice** and **Apps**. **Backends** at the
+bottom installs and updates chat engines and shows a badge when updates exist.
+Escape returns to Home, then closes the panel. The panel reopens on the last page.
 
 ```sh
 ./inference.py panel           # toggle the embedded panel or standalone overlay
@@ -33,9 +36,11 @@ layout before writing. First-time backups of existing files are under
   The bar keeps its existing Strata dashboard and calendar.
 - On another shell, bind `/absolute/path/to/inference.py panel` to a key or
   button. Without the embedded IPC target it starts a top overlay using
-  `panel/shell.qml`. To embed the reusable `panel/AiPanel.qml` in a custom
-  QuickShell bar, supply the absolute controller path via `script`, handle
-  `dismissed()`, and include the visible card in the bar's input mask.
+  `panel/shell.qml`. To embed the panel in a custom QuickShell bar, copy every
+  `panel/Ai*.qml` file into one directory of your shell, use `AiPanel`, supply
+  the absolute controller path via `script`, handle `dismissed()`, and include
+  the visible card (800 × 660) in the bar's input mask. The components share the
+  `AiStyle` singleton, so they must stay together.
 
 The embedded panel uses the same live `Theme` as the bar. Changing the wallpaper
 or switching between light and dark updates the open panel automatically.
@@ -44,10 +49,12 @@ the Qt system palette when no ML4W colors are available.
 
 To undo the ML4W integration, restore the original StatusbarWindow.qml and
 custom.lua from the backup (merge any newer edits first). Remove the added
-AiPanel.qml and AiButton.qml from StatusbarApp and ai-control-panel.desktop
+Ai*.qml files from StatusbarApp and ai-control-panel.desktop
 from ~/.local/share/applications. The installer embeds the checkout path.
 
 ## Configure a model
+
+Open **Chat** in the sidebar.
 
 1. Pick an installed engine. **Browse** lists local files. You can also paste
    an absolute path. Changing backends keeps drafts during this shell session.
@@ -57,9 +64,10 @@ from ~/.local/share/applications. The installer embeds the checkout path.
 3. **Logs** follows the journal. **Listening** means the port accepts TCP
    connections. Check the journal for model readiness. **Port busy** indicates
    another listener. Stop it separately or change ports.
-4. Once the server is listening, **Open Web UI** opens llama.cpp or Strata
-   in your default browser. Muse has no built-in chat page.
-5. **Set up OpenCode** adds the running model to OpenCode v2 for any of the
+4. Once the server is listening, the open-in-browser button opens llama.cpp or
+   Strata's web UI. Muse has no built-in chat page. **Get models** opens the
+   download sheet described under *Installing engines and models*.
+5. The code button (**Set up OpenCode**) adds the running model to OpenCode v2 for any of the
    three backends. It reads the live port, model ID and context length. If
    the model is still loading, retry when ready. Restart OpenCode and use
    `/models` to select it. Repeat setup after changing models, ports or context.
@@ -87,13 +95,13 @@ the panel settings. The original setup JSON stays unchanged. Choose context
 lengths and cache modes supported by the selected engine and model.
 
 The panel binds servers to loopback. It controls only recognized
-`inference-panel-{llama,strata,muse,comfy,haru}.service` user units. Closing the UI leaves
+`inference-panel-<id>.service` user units for chat engines and registry services. Closing the UI leaves
 them running. Profiles live in `~/.config/inference-panel/settings.json`
 (or under `$XDG_CONFIG_HOME`).
 
 ### Reading memory hints
 
-The visible Server tab samples available RAM and the most free VRAM on a
+The visible Chat page samples available RAM and the most free VRAM on a
 single NVIDIA GPU every ten seconds. Running processes count against free
 memory, including the server you may be replacing. Estimates are advisory.
 
@@ -108,34 +116,97 @@ memory, including the server you may be replacing. Estimates are advisory.
 - Known Muse Glimmer 1.5 CUDA variants show their serving preset. Unknown
   limits and unsupported KV layouts are left unestimated.
 
-## Media services
+## Image, 3D and voice services
 
-**Media** controls independent loopback servers. **Set up** and **Upgrade**
-preview terminal commands. Review the source and dependencies before running
-them. Setup uses Git and uv. Refresh once the terminal finishes. The panel
-looks for sibling directories named `ComfyUI` and `Haru` with a `venv` or
-`.venv`. Override them with `COMFYUI_SOURCE` and `HARU_SOURCE`.
+**Image**, **3D** and **Voice** list loopback services from a registry, not
+hardcoded models. Each service has a kind: `image`, `3d`, `conversation` or
+`tts`. **Voice** separates live conversation from text-to-speech. **Set up**,
+**Install** and **Upgrade** preview terminal commands. Review the source and
+dependencies before running them. Setup uses Git and uv. Refresh once the
+terminal finishes. Services run as `inference-panel-<id>.service` user units.
 
-- **ComfyUI** runs on port 8188. Start it, open the web UI and load a workflow
-  with its required models. Upgrade uses a fast-forward Git pull and installs
-  the checkout's requirements in its environment.
-- **[Haru-4B](https://github.com/higurashi-ai/Haru)** runs on port 8998.
-  Allow about 12 GB of GPU memory. First start downloads the checkpoint.
-  Open the web UI, allow microphone access and record or upload a clean,
-  single-speaker reference you have permission to use (3 seconds to 3 minutes).
-- **[Dust 9B](https://github.com/Sandflow-ai/comfyui-dust)** runs inside
-  ComfyUI 0.47.0 or newer. Stop ComfyUI, upgrade if needed, refresh and
-  select **Install Dust 9B**. This installs third-party nodes, dependencies
-  and the default INT8 weights. The recipe checks for bubblewrap and uses
-  curl. Plan for 32 GB RAM and 12 GB or more VRAM on RTX 30 or newer.
-  Start ComfyUI and open Browse Templates → Extensions → comfyui_dust.
-  Choose `dust_text_to_glb` or `dust_image_to_glb` and press Run. Sand3D
-  executes generated Python in a separate process and downloads its own
-  environment on first use. Find GLBs in `ComfyUI/output/3d/`.
+Built-in presets (in `media.py`):
+
+- **ComfyUI** (image, port 8188) uses a sibling `ComfyUI` checkout with a `venv`
+  or `.venv` (override with `COMFYUI_SOURCE`). Load a workflow with its required
+  models. **Get models** downloads Hugging Face files into a chosen folder under
+  `models/` (checkpoints, diffusion_models, loras, vae, text_encoders or
+  upscale_models). **Check files** lists weight files with sizes. **Upgrade**
+  fast-forwards the Git checkout and reinstalls its requirements.
+- **[Haru 4B](https://github.com/higurashi-ai/Haru)** (conversation, port 8998)
+  is a full-duplex spoken-dialogue model: it listens while it talks, like a
+  phone call. It is not a text-to-speech or voice-over engine. It is a
+  pretrained research base model, not an instruction-following assistant.
+  Allow about 12 GB of GPU memory. First start downloads the checkpoint. Open
+  the web UI and allow microphone access. Override the checkout with `HARU_SOURCE`.
+- **[Kokoro](https://github.com/remsky/Kokoro-FastAPI)** (tts, port 8880) is
+  Kokoro-FastAPI. Setup installs the GPU extra and downloads Kokoro-82M. The
+  web player is at `/web/`. Clients use the OpenAI-compatible
+  `http://127.0.0.1:8880/v1/audio/speech`. Override the checkout with `KOKORO_SOURCE`.
+- **[Dust 9B](https://github.com/Sandflow-ai/comfyui-dust)** (3d) is an add-on
+  that runs inside ComfyUI 0.47.0 or newer. Stop ComfyUI, upgrade if needed,
+  refresh and select **Install**. This installs third-party nodes, dependencies
+  and the default INT8 weights. The recipe checks for bubblewrap and uses curl.
+  Plan for 32 GB RAM and 12 GB or more VRAM on RTX 30 or newer. Start ComfyUI
+  and open Browse Templates → Extensions → comfyui_dust. Choose
+  `dust_text_to_glb` or `dust_image_to_glb` and press Run. Sand3D executes
+  generated Python in a separate process and downloads its own environment on
+  first use. Find GLBs in `ComfyUI/output/3d/`.
+
+### Adding your own services
+
+**Add or edit services** opens `~/.config/inference-panel/services.json`
+(respecting `XDG_CONFIG_HOME`) and creates it as `{}` if missing. Map an ID to
+an object. Fields merge over a preset with the same ID; `null` hides a preset.
+
+```json
+{
+  "piper": {
+    "name": "Piper", "kind": "tts", "port": "5005",
+    "source": "~/Tools/piper-server",
+    "repo": "https://github.com/example/piper-server",
+    "setup": [["uv", "pip", "install", "--python", "{python}", "-r", "{root}/requirements.txt"]],
+    "launch": ["{python}", "-m", "server", "--host", "127.0.0.1", "--port", "{port}"],
+    "environment": {"CUDA_VISIBLE_DEVICES": "0"},
+    "web_path": "/", "vram": 2, "note": "Fast local voices."
+  },
+  "comfy": {"port": "8190"},
+  "haru": null
+}
+```
+
+| Field | Meaning |
+| --- | --- |
+| `name`, `kind` | Display name; `image`, `3d`, `conversation` or `tts` |
+| `port` | Loopback port, 1024–65535, as a string. `launch` must pass `{port}` |
+| `source`, `env` | Checkout folder (relative paths sit beside this repository) and an optional variable that overrides it |
+| `repo` | `https://` Git URL cloned by **Set up** when the folder is missing |
+| `python` | uv venv Python version, default 3.12 |
+| `setup` | Commands run after clone and venv creation, as argument lists |
+| `launch` | Server command as an argument list. It must not bind `0.0.0.0` |
+| `environment` | Extra variables for the service unit |
+| `marker` | Files that must exist to count as installed (default: the launch executable) |
+| `web_path`, `note`, `vram` | Browser path, card text and expected VRAM in GiB |
+| `version_file`, `upgrade` | File with `__version__`, and whether **Upgrade** may `git pull` |
+| `models` | Folders under `models/` offered by **Get models** |
+| `host`, `node`, `weights`, `min_host_version`, `tools` | Add-ons: host service ID, custom node folder, `[url, relative path]` downloads, minimum host version and required programs |
+
+Placeholders: `{root}` (checkout), `{python}` (its venv interpreter), `{bin}`
+(the venv `bin` folder) and `{port}`. The panel only sends service IDs. Commands
+come from this file and the presets, and every setup command is shown before it
+runs. An invalid file shows its error in the panel footer.
+
+### Memory meter
+
+The header shows GPU and RAM use. Home splits GPU memory by panel-managed
+service, using `nvidia-smi` per-process usage matched to each service's
+cgroup. Without `nvidia-smi` only RAM appears.
 
 ## Apps and backend updates
 
-**Apps** lists installed shortcuts independently of the selected server. Codex,
+**Apps** lists installed shortcuts with their desktop icons (or an initial when
+none is found). When a chat engine is listening, OpenCode offers **With <engine>**:
+it runs Set up OpenCode for that engine and then opens OpenCode. Codex,
 Claude Code, Antigravity CLI (`agy`) and OpenCode use the configured terminal.
 Claude Desktop, Antigravity, ChatGPT and T3 Code (including Nightly) launch
 directly. **Refresh** rescans PATH, including `~/.local/bin`. The registry in
@@ -168,7 +239,7 @@ command before choosing **Run in terminal**. Click **Refresh** after it
 finishes. The panel never downloads weights just to check fit.
 
 - **llama.cpp** uses `paru -S llama.cpp-cuda-git`. Removal checks the package
-  owning `llama-server` with pacman. Under Get models, use **Hugging Face**
+  owning `llama-server` with pacman. In **Get models** (Chat page), use **Hugging Face**
   to find a GGUF repository. Enter `owner/repository` and click **Check files**
   to query `hf models ls`, group shards and fill the file pattern. Estimates
   compare weight sizes with 80% of available RAM and the most free VRAM on

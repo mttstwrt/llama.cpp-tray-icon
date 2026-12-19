@@ -302,6 +302,18 @@ class Recipes(unittest.TestCase):
         self.assertIn('theme: Theme', upgraded)
         self.assertEqual(ml.patch_bar(upgraded), upgraded)
 
+    def test_installs_every_panel_component(self):
+        import integrate_ml4w as ml
+        with patch.object(ml, 'patch_bar', side_effect=lambda text: text), \
+             patch.multiple(ml, BAR=self.root / 'StatusbarApp', CUSTOM=self.root / 'custom.lua',
+                            DESKTOP=self.root / 'ai.desktop'):
+            (self.root / 'StatusbarApp').mkdir()
+            (self.root / 'StatusbarApp/StatusbarWindow.qml').write_text('x')
+            (self.root / 'custom.lua').write_text('')
+            names = {path.name for path in ml.planned()}
+        self.assertTrue({'AiPanel.qml', 'AiStyle.qml', 'AiHome.qml', 'AiButton.qml'} <= names)
+        self.assertNotIn('shell.qml', names)
+
     def test_panel_update_notifies_quickshell(self):
         import integrate_ml4w as ml
         import os
