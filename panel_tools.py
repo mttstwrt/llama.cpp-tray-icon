@@ -12,23 +12,25 @@ import time
 # Registry IDs stay stable when a display name or executable changes. Only
 # these local commands can be launched, never a command supplied by the UI.
 APPS = {
-    'codex': ('Codex', 'Terminal', ('codex',)),
-    'claude': ('Claude Desktop', 'Desktop', ('claude-desktop',)),
-    'claude-code': ('Claude Code', 'Terminal', ('claude',)),
-    'antigravity-desktop': ('Antigravity', 'Desktop', ('antigravity',)),
-    'antigravity': ('Antigravity CLI', 'Terminal', ('agy',)),
-    'opencode': ('OpenCode', 'Terminal', ('opencode',)),
-    'chatgpt': ('ChatGPT', 'Desktop', ('chatgpt',)),
-    't3': ('T3 Code', 'Desktop', ('t3code', 't3code-nightly', 't3-code')),
+    'codex': ('Codex', 'Terminal', ('codex',), ('codex', 'openai-codex')),
+    'claude': ('Claude Desktop', 'Desktop', ('claude-desktop',), ('com.anthropic.Claude', 'claude-desktop')),
+    'claude-code': ('Claude Code', 'Terminal', ('claude',), ('claude-code', 'claude-desktop')),
+    'antigravity-desktop': ('Antigravity', 'Desktop', ('antigravity',), ('antigravity',)),
+    'antigravity': ('Antigravity CLI', 'Terminal', ('agy',), ('antigravity',)),
+    'opencode': ('OpenCode', 'Terminal', ('opencode',), ('opencode',)),
+    'chatgpt': ('ChatGPT', 'Desktop', ('chatgpt',), ('chatgpt',)),
+    't3': ('T3 Code', 'Desktop', ('t3code', 't3code-nightly', 't3-code'),
+           ('com.t3tools.T3Code', 't3code', 't3code-nightly')),
 }
 
 
 def resolve_app(key):
-    name, mode, commands = APPS[key]
+    name, mode, commands, icons = APPS[key]
     for command in commands:
         path = shutil.which(command)
         if path:
-            return dict(id=key, name=name, mode=mode), path
+            # Icon names are hints for the panel's desktop-entry lookup.
+            return dict(id=key, name=name, mode=mode, icons=list(icons)), path
     return None
 
 

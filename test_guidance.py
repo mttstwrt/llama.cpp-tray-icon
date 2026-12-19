@@ -130,6 +130,33 @@ class MemoryTests(unittest.TestCase):
             self.assertIsNone(guidance.inspect_model('strata', p, 32, 0)['fit'])
 
 
+class PanelActionTests(unittest.TestCase):
+    def test_image_model_pull(self):
+        with tempfile.TemporaryDirectory() as root, comfy_at(root):
+            args = app.recipe('comfy', 'pull', 'org/repo', '*.safetensors', 'loras')
+            self.assertEqual(args[-1], str(Path(root, 'models/loras')))
+            for name, pattern, folder in [('org/repo', '*.st', '../x'), ('bad', '*.st', 'loras'),
+                                          ('org/repo', '--x', 'loras'), ('org/repo', '../*', 'vae')]:
+                with self.assertRaises(ValueError):
+                    app.recipe('comfy', 'pull', name, pattern, folder)
+            with self.assertRaises(ValueError):
+                app.recipe('haru', 'pull', 'org/repo', '*', 'loras')
+
+    def test_page_is_remembered(self):
+        with tempfile.TemporaryDirectory() as root, patch.object(app, 'CONFIG', Path(root, 'settings.json')):
+            app.dispatch('ui', 'strata', {'page': 'voice'})
+            self.assertEqual(app.settings()['ui'], {'page': 'voice'})
+            with self.assertRaises(ValueError):
+                app.dispatch('ui', 'strata', {'page': '../x'})
+
+    def test_opencode_quick_launch(self):
+        with patch.object(app, 'configure_opencode', return_value='OpenCode configured. Restart.') as setup, \
+             patch.object(app.panel_tools, 'launch_app') as launch:
+            self.assertIn('opening OpenCode', app.dispatch('opencode-launch', 'llama', {}))
+            setup.assert_called_once_with('llama')
+            self.assertEqual(launch.call_args.args[0], 'opencode')
+
+
 class UsageTests(unittest.TestCase):
     def test_vram_per_service(self):
         meminfo = 'MemTotal:       67108864 kB\nMemAvailable:   33554432 kB\n'

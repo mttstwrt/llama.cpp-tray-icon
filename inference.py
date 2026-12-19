@@ -164,19 +164,43 @@ def gguf_options(files, ram, gpu):
     return sorted(result, key=lambda r: r['size'])
 
 
+WEIGHTS = ('.safetensors', '.gguf', '.ckpt', '.pt', '.pth', '.bin', '.sft')
+
+
+def media_files(files, gpu):
+    rows = []
+    for f in files:
+        path, size = f.get('path', ''), f.get('size')
+        if not size or not path.lower().endswith(WEIGHTS) or re.search(r'[?*\[]', path):
+            continue
+        gib = size / 2**30
+        fit = ('Fits free VRAM' if gib <= gpu * .8 else 'Larger than free VRAM') if gpu else 'VRAM unknown'
+        rows.append(dict(variant=path, title=path, detail=f'{gib:.1f} GiB · {fit}', size=gib))
+    return sorted(rows, key=lambda r: r['size'])
+
+
+def hf_files(name):
+    if len(name.split('/')) != 2:
+        raise ValueError('Enter a Hugging Face owner/repository first')
+    for part in name.split('/'):
+        token(part)
+    result = subprocess.run(['hf', 'models', 'ls', name, '-R', '--json'],
+                            capture_output=True, timeout=45, text=True)
+    if result.returncode:
+        raise ValueError(result.stderr.strip()[-300:] or 'Could not query Hugging Face')
+    return json.loads(result.stdout)
+
+
 def discover(key, name):
+    if key not in NAMES:
+        rows = media_files(hf_files(name), memory()[1])
+        return dict(note='Weight files in this repository. Pick one, then choose its folder.',
+                    rows=[dict(r, name=name) for r in rows])
     if key == 'llama':
-        if len(name.split('/')) != 2:
-            raise ValueError('Enter a Hugging Face owner/repository first')
-        for part in name.split('/'):
-            token(part)
-        result = subprocess.run(['hf', 'models', 'ls', name, '-R', '--json'],
-                                capture_output=True, timeout=45, text=True)
-        if result.returncode:
-            raise ValueError(result.stderr.strip()[-300:] or 'Could not query Hugging Face')
+        files = hf_files(name)
         ram, gpu = memory()
         vram = f'{gpu:.1f} GiB free VRAM' if gpu else 'VRAM unknown'
-        rows = gguf_options(json.loads(result.stdout), ram, gpu)
+        rows = gguf_options(files, ram, gpu)
         return dict(note=f'{ram:.1f} GiB available RAM · {vram}. Estimates exclude KV cache and runtime overhead.',
                     rows=[dict(r, name=name, title=r['variant']) for r in rows])
     if key == 'muse':
@@ -342,7 +366,20 @@ def token(value):
     return value
 
 
-def recipe(key, action, name='', variant=''):
+def media_pull(spec, name, pattern, folder):
+    parts = name.split('/')
+    if len(parts) != 2 or not pattern or pattern.startswith('-') or '..' in pattern.split('/'):
+        raise ValueError('Enter org/repository and a file pattern')
+    for part in parts:
+        token(part)
+    if folder not in spec.get('models', []):
+        raise ValueError('Choose a model folder')
+    return ['hf', 'download', name, '--include', pattern, '--local-dir', str(media.root(spec) / 'models' / folder)]
+
+
+def recipe(key, action, name='', variant='', folder=''):
+    if key not in NAMES and action == 'pull':
+        return media_pull(registry()[key], name, variant, folder)
     if key not in NAMES and action != 'logs':
         return media.setup(registry()[key], action, registry())
     if action == 'update':
@@ -580,7 +617,38 @@ def catalog():
     return dict(selected=selected, installed=installed, names=NAMES, labels=LABELS,
                 profiles={k: profile(k) for k in NAMES}, pull=PULL,
                 models=files, defaults=defaults, apps=panel_tools.apps(),
-                kinds=media.KINDS, services=[media.public(k, s) for k, s in registry().items()])
+                kinds=media.KINDS, services=[media.public(k, s) for k, s in registry().items()],
+                page=settings().get('ui', {}).get('page', 'home'))
+
+
+def model_count(spec):
+    base = media.root(spec) / 'models'
+    return sum(1 for folder in spec.get('models', []) if (base / folder).is_dir()
+               for path in (base / folder).rglob('*') if path.suffix.lower() in WEIGHTS and path.is_file())
+
+
+PAGES = ('home', 'chat', 'image', '3d', 'voice', 'apps', 'backends')
+
+
+def save_ui(data):
+    if data.get('page') not in PAGES:
+        raise ValueError('Unknown page')
+    CONFIG.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with (CONFIG.parent / '.lock').open('a') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        data = settings() | {'ui': {'page': data['page']}}
+        with tempfile.NamedTemporaryFile(dir=CONFIG.parent, mode='w', delete=False) as out:
+            json.dump(data, out, indent=2)
+        os.replace(out.name, CONFIG)
+    return ''
+
+
+def services_file():
+    path = media.config_path()
+    if not path.exists():
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        path.write_text('{}\n')
+    return str(path)
 
 
 def media_status():
@@ -591,7 +659,8 @@ def media_status():
             continue
         info = status(key)
         found = media.version(spec)
-        info.update(version='.'.join(map(str, found)), upgrade=bool(spec.get('upgrade')) and info['installed'])
+        info.update(version='.'.join(map(str, found)), upgrade=bool(spec.get('upgrade')) and info['installed'],
+                    models=model_count(spec))
         result[key] = info
     for key, spec in services.items():
         host = spec.get('host')
@@ -615,14 +684,23 @@ def dispatch(action, key, data):
         if key not in services:
             raise ValueError('Unknown backend')
         host = services[key].get('host')
-        allowed = ('preview', 'run') if host else ('start', 'stop', 'logs', 'preview', 'run')
+        allowed = ('preview', 'run') if host else ('start', 'stop', 'logs', 'preview', 'run', 'discover')
         if action not in allowed:
             raise ValueError('Unknown media action')
-        if action in ('preview', 'run') and status(host or key)['state'] not in ('Stopped', 'Failed'):
+        if action in ('preview', 'run') and data.get('kind') != 'pull' and \
+                status(host or key)['state'] not in ('Stopped', 'Failed'):
             name = services[host or key]['name']
             raise ValueError(f'Stop {name} before setup and check its port.')
     if action == 'usage':
         return usage()
+    if action == 'ui':
+        return save_ui(data)
+    if action == 'services-file':
+        return services_file()
+    if action == 'opencode-launch':
+        message = configure_opencode(key)
+        panel_tools.launch_app('opencode', terminal)
+        return message.split('.')[0] + ' · opening OpenCode'
     if action == 'guidance':
         return guidance.inspect_model(key, data, *memory())
     if action == 'launch-app':
@@ -650,7 +728,7 @@ def dispatch(action, key, data):
         kind = data['kind']
         if kind == 'update' and status(key)['state'] not in ('Stopped', 'Failed'):
             raise ValueError('Stop the server before updating and check that its port is free.')
-        args = recipe(key, kind, data.get('name', ''), data.get('variant', ''))
+        args = recipe(key, kind, data.get('name', ''), data.get('variant', ''), data.get('folder', ''))
         if kind == 'remove' and status(key)['owned']:
             raise ValueError('Stop this server before uninstalling')
         command = shlex.join(args)
