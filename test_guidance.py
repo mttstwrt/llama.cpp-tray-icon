@@ -3,6 +3,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 import inference as app
+import media
 
 
 class MediaTests(unittest.TestCase):
@@ -27,11 +28,70 @@ class MediaTests(unittest.TestCase):
                 app.dispatch('opencode', 'haru', {})
 
     def test_dust_needs_recent_comfy(self):
-        with tempfile.TemporaryDirectory() as root, patch.object(app, 'COMFY', Path(root)):
-            version = Path(root, 'comfyui_version.py')
-            version.write_text('__version__ = "0.42.0"')
+        with tempfile.TemporaryDirectory() as root, comfy_at(root):
+            Path(root, 'comfyui_version.py').write_text('__version__ = "0.42.0"')
             with self.assertRaisesRegex(ValueError, '0.47'):
-                app.recipe('comfy', 'dust')
+                app.recipe('dust', 'install')
+
+    def test_haru_is_conversation_and_kokoro_is_tts(self):
+        kinds = {row['id']: row['kind'] for row in app.catalog()['services']}
+        self.assertEqual(kinds['haru'], 'conversation')
+        self.assertEqual(kinds['kokoro'], 'tts')
+        self.assertEqual(kinds['dust'], '3d')
+
+    def test_service_environment_and_web_path(self):
+        with patch.object(app, 'service', return_value=('inactive', None)), patch.object(app, 'listening', return_value=False), \
+             patch.object(app, 'checked') as run, patch.object(app, 'binary', return_value=__file__):
+            app.dispatch('start', 'kokoro', {})
+            args = run.call_args.args[0]
+            self.assertIn('--setenv=USE_GPU=true', args)
+            self.assertIn('api.src.main:app', args)
+        with patch.object(app, 'service', return_value=('active', 8880)), patch.object(app, 'listening', return_value=True):
+            self.assertEqual(app.status('kokoro')['web_url'], 'http://127.0.0.1:8880/web/')
+
+    def test_addons_have_no_server(self):
+        for action in ('start', 'stop', 'logs'):
+            with self.assertRaises(ValueError):
+                app.dispatch(action, 'dust', {})
+
+
+def comfy_at(root):
+    Path(root, 'main.py').touch()
+    Path(root, '.venv/bin').mkdir(parents=True)
+    Path(root, '.venv/bin/python').touch()
+    return patch.dict(app.os.environ, {'COMFYUI_SOURCE': root})
+
+
+class RegistryTests(unittest.TestCase):
+    def user_file(self, data):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        path = Path(folder.name, 'inference-panel/services.json')
+        path.parent.mkdir()
+        path.write_text(media.json.dumps(data))
+        return patch.dict(media.os.environ, {'XDG_CONFIG_HOME': folder.name})
+
+    def test_user_services_merge(self):
+        whisper = dict(name='Whisper', kind='tts', port='9000', source='/opt/w',
+                       launch=['{python}', '-m', 'server', '--port', '{port}'])
+        with self.user_file({'whisper': whisper, 'haru': None, 'comfy': {'port': '8190'}}):
+            services = media.services(reserved=app.NAMES)
+            self.assertNotIn('haru', services)
+            self.assertEqual(services['comfy']['port'], '8190')
+            self.assertEqual(services['comfy']['name'], 'ComfyUI')
+            self.assertEqual(media.argv(services['whisper'], '9000'), ['/opt/w/.venv/bin/python', '-m', 'server', '--port', '9000'])
+
+    def test_invalid_services_rejected(self):
+        base = dict(name='X', kind='tts', port='9000', source='x', launch=['x', '--port', '{port}'])
+        for key, spec in [('llama', base), ('Bad', base), ('x', dict(base, kind='video')),
+                          ('x', dict(base, launch=['x', '--host', '0.0.0.0', '--port', '{port}'])),
+                          ('x', dict(base, launch=['x'])), ('x', dict(base, port='80')),
+                          ('x', dict(base, exec='rm')), ('x', dict(base, setup=['echo hi'])),
+                          ('x', dict(base, host='comfy', node='n')),
+                          ('x', dict(name='X', kind='3d', host='missing', node='n'))]:
+            with self.subTest(key=key, spec=spec), self.user_file({key: spec}):
+                with self.assertRaises(ValueError):
+                    media.services(reserved=app.NAMES)
 
 
 class MemoryTests(unittest.TestCase):
@@ -83,8 +143,8 @@ class SetupTests(unittest.TestCase):
             terminal.assert_called_once()
 
     def test_dust_recipe(self):
-        with tempfile.TemporaryDirectory() as root, patch.object(app, 'COMFY', Path(root)), patch.object(app.shutil, 'which', return_value='bwrap'):
+        with tempfile.TemporaryDirectory() as root, comfy_at(root), patch.object(media.shutil, 'which', return_value='bwrap'):
             Path(root, 'comfyui_version.py').write_text('__version__ = "0.47.0"')
-            command = app.recipe('comfy', 'dust')[-1]
+            command = app.recipe('dust', 'install')[-1]
             self.assertIn('Sandflow-ai/comfyui-dust', command)
-            self.assertIn('models/text_encoders/' + app.DUST, command)
+            self.assertIn('models/text_encoders/dust-research-v1-9b_int8_convrot.safetensors', command)

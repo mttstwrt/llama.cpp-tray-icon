@@ -15,6 +15,7 @@ import tempfile
 
 import panel_tools
 import guidance
+import media
 
 HERE = Path(__file__).resolve().parent
 HOME = Path.home()
@@ -25,10 +26,6 @@ MODELS = Path(os.getenv('INFERENCE_MODELS') or HOME / 'Models').expanduser().abs
 CACHE = Path(os.getenv('XDG_CACHE_HOME') or HOME / '.cache')
 HUB = Path(os.getenv('HF_HUB_CACHE') or Path(os.getenv('HF_HOME') or CACHE / 'huggingface') / 'hub')
 NAMES = {'llama': 'llama.cpp', 'strata': 'Strata', 'muse': 'Muse'}
-COMFY = Path(os.getenv('COMFYUI_SOURCE') or HERE.parent / 'ComfyUI').expanduser().absolute()
-HARU = Path(os.getenv('HARU_SOURCE') or HERE.parent / 'Haru').expanduser().absolute()
-MEDIA = {'comfy': '8188', 'haru': '8998'}
-DUST = 'dust-research-v1-9b_int8_convrot.safetensors'
 DEFAULTS = {
     'llama': dict(model='', port='8081', context='8192', layers='auto', cache='f16', kv='on'),
     'strata': dict(model='', port='8080', parallel='1', queue='8', context='', resident='', reserve=''),
@@ -206,11 +203,16 @@ def settings():
     return json.loads(CONFIG.read_text()) if CONFIG.exists() else {}
 
 
+def registry():
+    return media.services(reserved=NAMES)
+
+
 def profile(key, changes=None):
-    if key in MEDIA:
-        if changes:
+    if key not in NAMES:
+        spec = registry()[key]
+        if changes or spec.get('host'):
             raise ValueError('Media ports are fixed')
-        return dict(port=MEDIA[key])
+        return dict(port=spec['port'])
     values = DEFAULTS[key] | settings().get(key, {}) | (changes or {})
     if values.keys() != DEFAULTS[key].keys():
         raise ValueError('Unknown profile field')
@@ -248,63 +250,10 @@ def save(key, changes):
         os.replace(out.name, CONFIG)
 
 
-def media_python(root):
-    for folder in ('venv', '.venv'):
-        python = root / folder / 'bin/python'
-        if python.is_file():
-            return python
-    return root / '.venv/bin/python'
-
-
-def comfy_version():
-    try:
-        text = (COMFY / 'comfyui_version.py').read_text()
-    except OSError:
-        return ()
-    match = re.search(r"""__version__\s*=\s*["'](\d+)\.(\d+)\.(\d+)""", text)
-    return tuple(map(int, match.groups())) if match else ()
-
-
-def media_setup(key, action):
-    root = COMFY if key == 'comfy' else HARU
-    python = media_python(root)
-    steps = []
-    if action == 'dust' and key == 'comfy':
-        if comfy_version() < (0, 47, 0):
-            raise ValueError('Dust requires ComfyUI 0.47.0 or newer. Upgrade first.')
-        if not shutil.which('bwrap'):
-            raise ValueError('Install bubblewrap for Dust isolation first.')
-        node = root / 'custom_nodes/comfyui_dust'
-        if not node.exists():
-            steps.append(['git', 'clone', 'https://github.com/Sandflow-ai/comfyui-dust', node])
-        steps.append(['uv', 'pip', 'install', '--python', python, '-r', node / 'requirements.txt'])
-        target = root / 'models/text_encoders' / DUST
-        if not target.exists():
-            url = 'https://huggingface.co/Sandflow/dust-research-v1-comfyui/resolve/main/text_encoders/'
-            steps.extend([['mkdir', '-p', target.parent], ['curl', '-fL', '-C', '-', '-o', str(target)+'.part', url+DUST],
-                          ['mv', '-n', str(target)+'.part', target]])
-    elif action in ('install', 'upgrade'):
-        if action == 'upgrade':
-            if key != 'comfy' or not (root / '.git').exists():
-                raise ValueError('Update this installation manually')
-            steps.append(['git', '-C', root, 'pull', '--ff-only'])
-        elif not root.exists():
-            repo = 'Comfy-Org/ComfyUI' if key == 'comfy' else 'higurashi-ai/Haru'
-            steps.append(['git', 'clone', 'https://github.com/' + repo, root])
-        if not python.exists():
-            steps.append(['uv', 'venv', '--python', '3.12', python.parent.parent])
-        deps = ['-r', root / 'requirements.txt'] if key == 'comfy' else ['-e', root / 'haru']
-        steps.append(['uv', 'pip', 'install', '--python', python, *deps])
-    else:
-        raise ValueError('Unknown setup action')
-    return ['bash', '-c', ' && '.join(shlex.join(map(str, step)) for step in steps)]
-
-
 def binary(key):
-    if key == 'comfy':
-        return str(COMFY / 'main.py') if media_python(COMFY).is_file() else ''
-    if key == 'haru':
-        return str(media_python(HARU).with_name('haru-server'))
+    if key not in NAMES:
+        spec = registry()[key]
+        return str(media.markers(spec)[-1]) if not spec.get('host') and media.installed(spec) else ''
     if key == 'strata':
         return str(SOURCE / 'terminal/serve/server.py')
     name = 'llama-server' if key == 'llama' else 'muse-inference'
@@ -320,11 +269,9 @@ def local(value, extensions):
 
 
 def launch(key, p):
+    if key not in NAMES:
+        return media.argv(registry()[key], p['port'])
     exe = binary(key)
-    if key == 'comfy':
-        return [str(media_python(COMFY)), exe, '--listen', '127.0.0.1', '--port', p['port']]
-    if key == 'haru':
-        return [exe, '--hf-repo', 'higurashi-ai/Haru-4B', '--host', '127.0.0.1', '--port', p['port']]
     model = p['model']
     if key == 'muse':
         args = [exe, 'serve', '--host', '127.0.0.1', '--port', p['port'],
@@ -360,8 +307,8 @@ def token(value):
 
 
 def recipe(key, action, name='', variant=''):
-    if key in MEDIA and action != 'logs':
-        return media_setup(key, action)
+    if key not in NAMES and action != 'logs':
+        return media.setup(registry()[key], action, registry())
     if action == 'update':
         try:
             panel_tools.installed_version(key, binary(key))
@@ -439,7 +386,8 @@ def status(key):
         label = 'Port busy'
     if not label:
         label = ('Listening' if busy else 'Starting') if owned else ('Port busy' if busy else 'Stopped')
-    web_url = f'http://127.0.0.1:{port}/' if label == 'Listening' and key != 'muse' else None
+    path = registry()[key].get('web_path', '/') if key not in NAMES else '/'
+    web_url = f'http://127.0.0.1:{port}{path}' if label == 'Listening' and key != 'muse' else None
     return dict(state=label, port=port, owned=owned, installed=Path(binary(key)).is_file(), web_url=web_url)
 
 
@@ -564,11 +512,15 @@ def control(key, action, changes):
     if action == 'stop':
         return 'Server stopped'
     cwd = SOURCE / 'terminal' if key == 'strata' else HOME
-    cwd = {'haru': HARU, 'comfy': COMFY}.get(key, cwd)
+    env = []
+    if key not in NAMES:
+        spec = registry()[key]
+        cwd = media.root(spec)
+        env = [f'--setenv={name}={value}' for name, value in media.environment(spec).items()]
     checked(['systemd-run', '--user', '--collect', '--unit', unit(key),
              '--description', f'Inference panel port {port}', '--property=Type=exec',
-             '--expand-environment=no', '--working-directory', str(cwd), '--', *args])
-    if key not in MEDIA:
+             '--expand-environment=no', '--working-directory', str(cwd), *env, '--', *args])
+    if key in NAMES:
         save(key, p)
     return 'Launch submitted · check Logs if the server exits'
 
@@ -591,7 +543,28 @@ def catalog():
             continue
     return dict(selected=selected, installed=installed, names=NAMES, labels=LABELS,
                 profiles={k: profile(k) for k in NAMES}, pull=PULL,
-                models=files, defaults=defaults, apps=panel_tools.apps())
+                models=files, defaults=defaults, apps=panel_tools.apps(),
+                kinds=media.KINDS, services=[media.public(k, s) for k, s in registry().items()])
+
+
+def media_status():
+    services = registry()
+    result = {}
+    for key, spec in services.items():
+        if spec.get('host'):
+            continue
+        info = status(key)
+        found = media.version(spec)
+        info.update(version='.'.join(map(str, found)), upgrade=bool(spec.get('upgrade')) and info['installed'])
+        result[key] = info
+    for key, spec in services.items():
+        host = spec.get('host')
+        if host:
+            parent = result[host]
+            result[key] = dict(state=parent['state'], owned=parent['owned'], web_url=parent['web_url'],
+                               installed=media.addon_installed(spec, services[host]),
+                               blocker=media.addon_blocker(spec, services[host]), host=host)
+    return result
 
 
 def terminal(args):
@@ -601,13 +574,17 @@ def terminal(args):
 
 
 def dispatch(action, key, data):
-    if key in MEDIA:
-        if action not in ('start', 'stop', 'logs', 'preview', 'run'):
+    if key not in NAMES:
+        services = registry()
+        if key not in services:
+            raise ValueError('Unknown backend')
+        host = services[key].get('host')
+        allowed = ('preview', 'run') if host else ('start', 'stop', 'logs', 'preview', 'run')
+        if action not in allowed:
             raise ValueError('Unknown media action')
-        if action in ('preview', 'run') and status(key)['state'] not in ('Stopped', 'Failed'):
-            raise ValueError('Stop the service before setup and check its port.')
-    elif key not in NAMES:
-        raise ValueError('Unknown backend')
+        if action in ('preview', 'run') and status(host or key)['state'] not in ('Stopped', 'Failed'):
+            name = services[host or key]['name']
+            raise ValueError(f'Stop {name} before setup and check its port.')
     if action == 'guidance':
         return guidance.inspect_model(key, data, *memory())
     if action == 'launch-app':
@@ -620,13 +597,7 @@ def dispatch(action, key, data):
     if action == 'catalog':
         return catalog()
     if action == 'status':
-        media = {k: status(k) for k in MEDIA}
-        version = comfy_version()
-        media['comfy']['version'] = '.'.join(map(str, version))
-        media['comfy']['dust'] = ((COMFY / 'custom_nodes/comfyui_dust/__init__.py').is_file()
-                                  and (COMFY / 'models/text_encoders' / DUST).is_file())
-        media['comfy']['upgrade'] = version < (0, 47, 0)
-        return snapshot() | media
+        return snapshot() | media_status()
     if action == 'save':
         save(key, data)
         return 'Saved · applies on next start'
