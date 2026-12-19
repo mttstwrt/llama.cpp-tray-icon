@@ -105,6 +105,42 @@ def memory():
     return ram, gpu
 
 
+def gib(mib):
+    return round(mib / 1024, 1)
+
+
+def usage():
+    """RAM and GPU totals plus VRAM held by each panel-managed service."""
+    info = {}
+    for line in Path('/proc/meminfo').read_text().splitlines():
+        name, value = line.split(':', 1)
+        info[name] = int(value.split()[0])
+    result = dict(ram=dict(used=gib((info['MemTotal'] - info['MemAvailable']) / 1024),
+                           total=gib(info['MemTotal'] / 1024)), gpu=None, services={})
+    query = ['nvidia-smi', '--format=csv,noheader,nounits']
+    try:
+        gpus = subprocess.run([*query, '--query-gpu=memory.used,memory.total'], capture_output=True,
+                              text=True, timeout=3, check=True).stdout.splitlines()
+        used, total = max((tuple(map(int, row.split(','))) for row in gpus), key=lambda r: r[1])
+        result['gpu'] = dict(used=gib(used), total=gib(total))
+        apps = subprocess.run([*query, '--query-compute-apps=pid,used_memory'], capture_output=True,
+                              text=True, timeout=3, check=True).stdout.splitlines()
+    except (ValueError, OSError, subprocess.SubprocessError):
+        return result
+    held = {}
+    for row in apps:
+        try:
+            pid, mib = (int(x) for x in row.split(','))
+            cgroup = Path(f'/proc/{pid}/cgroup').read_text()
+        except (ValueError, OSError):
+            continue
+        match = re.search(r'/inference-panel-([a-z][a-z0-9-]*)\.service', cgroup)
+        if match:
+            held[match[1]] = held.get(match[1], 0) + mib
+    result['services'] = {key: gib(mib) for key, mib in held.items()}
+    return result
+
+
 def gguf_options(files, ram, gpu):
     sizes = {f['path']: f['size'] for f in files if f.get('size') and f['path'].endswith('.gguf')
              and 'mmproj' not in f['path'].lower() and not re.search(r'[?*\[]', f['path'])}
@@ -585,6 +621,8 @@ def dispatch(action, key, data):
         if action in ('preview', 'run') and status(host or key)['state'] not in ('Stopped', 'Failed'):
             name = services[host or key]['name']
             raise ValueError(f'Stop {name} before setup and check its port.')
+    if action == 'usage':
+        return usage()
     if action == 'guidance':
         return guidance.inspect_model(key, data, *memory())
     if action == 'launch-app':
