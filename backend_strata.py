@@ -56,7 +56,7 @@ MCP_FILE = ROOT / "tools" / "strata_mcp.py"
 # rebuilt only on menu_key changes, so these are read at build time.
 INFO = {"model": "", "loaded": False, "engine": None, "uptime_s": None,
         "ctx_native": None, "phase": "", "busy": False, "requests": None,
-        "vram": None, "ram": None, "vram_elastic": False}
+        "vram": None, "ram": None, "vram_elastic": False, "tok_s": None}
 
 # The install this tray started (Strata keeps its own job state on disk; this
 # mirrors what the menu shows).
@@ -264,6 +264,7 @@ def poll():
     INFO.update(
         model=model, loaded=loaded, engine=v1s.get("engine"),
         uptime_s=v1s.get("uptime_s"), ctx_native=native, phase=phase, busy=busy,
+        tok_s=rate,
         requests=(tel.get("totals") or {}).get("requests"),
         vram_elastic=_vram_elastic(),
         vram=tuple(round(devices[0][k] / 2**30, 1)
@@ -309,6 +310,7 @@ def _wait_idle(seconds):
     return False
 
 
+@core.starting
 def start_server():
     if server_pids():
         # A previous stop may still be draining (unloading a long context parks
@@ -324,6 +326,7 @@ def start_server():
     try:
         core._get("/v1/status")           # something else already serves the port
         print("tray: a server is already serving the port - nothing to start")
+        core.end_start()                  # nothing is coming up: drop `starting`
         return
     except (requests.RequestException, ValueError):
         pass
@@ -395,7 +398,12 @@ def serve_model(tag):
     """Stop whatever runs now, then start `tag` (Strata serves one model)."""
     _strata, tools = _load()
     stop_server()
-    res = tools.strata_start(model=tag, wait_seconds=240)
+    core.begin_start()                    # `starting` until the new server answers
+    try:
+        res = tools.strata_start(model=tag, wait_seconds=240)
+    except Exception:
+        core.end_start()
+        raise
     print(f"tray: {res.get('summary', 'Strata starting')}")
 
 
@@ -643,31 +651,49 @@ def _refresh_catalog():
 
 # ---- menu
 
+def _free_dot(gib):
+    """VRAM is meant to run full - what matters is what is left free."""
+    if gib >= 2.0:
+        return "🟢"
+    return "🟡" if gib >= 0.5 else "🔴"
+
+
+def _use_dot(pct):
+    """RAM pressure is real (swap starts before it looks bad): amber when tight."""
+    if pct < 75:
+        return "🟢"
+    return "🟡" if pct < 90 else "🔴"
+
+
 def _info_lines():
-    """The mini control panel's figures, read at menu-build time."""
+    """The mini dashboard's figures, read at menu-build time."""
     lines = []
     if not INFO.get("loaded"):
         return lines
-    if INFO.get("phase"):
-        lines.append(f"activity: {INFO['phase']}")
+    phase = INFO.get("phase")
+    if phase:
+        lines.append(f"🔄 {phase}")
+    if INFO.get("busy") and INFO.get("tok_s"):
+        lines.append(f"⚡ {INFO['tok_s']:.0f} tok/s")
     ctx = _config_context(_active_config())
     native = INFO.get("ctx_native")
     if ctx:
-        lines.append(f"context: {ctx} tokens"
-                     + (f" (native {native})" if native and native != ctx else ""))
-    elif native:
-        lines.append(f"context: {native} tokens")
+        lines.append(f"🧠 context {ctx} tokens"
+                     + (f" of {native} native" if native and native != ctx else ""))
     requests_total, uptime = INFO.get("requests"), INFO.get("uptime_s")
     if requests_total is not None and uptime is not None:
-        lines.append(f"{requests_total} requests · up {int(uptime) // 60} min")
+        lines.append(f"📨 {requests_total} requests · ⏱ up {int(uptime) // 60} min")
     vram, ram = INFO.get("vram"), INFO.get("ram")
     if vram:
-        lines.append(f"VRAM: {vram[0]} / {vram[1]} GiB")
-    if ram:
-        lines.append(f"RAM: {ram[0]} / {ram[1]} GiB")
+        free = max(0.0, vram[1] - vram[0])
+        lines.append(f"🖥 VRAM {vram[0]} / {vram[1]} GiB · "
+                     f"{free:.1f} GiB free {_free_dot(free)}")
+    if ram and ram[1]:
+        pct = ram[0] / ram[1] * 100
+        lines.append(f"💾 RAM {ram[0]} / {ram[1]} GiB · {pct:.0f}% {_use_dot(pct)}")
     oc = _opencode_context()
     if oc is not None:
-        lines.append(f"opencode context cap: {oc}")
+        lines.append(f"🔧 opencode cap {oc}")
     return lines
 
 
@@ -812,9 +838,15 @@ def context_items():
                         None, enabled=False)
 
 
+STATE_GLYPH = {"loaded": "🟢", "running": "🔵", "installing": "🟠",
+               "loading": "🟡", "unloaded": "⚪", "offline": "⚫",
+               "starting": "🔴"}
+
+
 def menu_items():
     status = core.STATUS
-    yield core.MenuItem(f"{LABEL} - {status.state}", None, enabled=False)
+    yield core.MenuItem(f"{STATE_GLYPH.get(status.state, '⚪')} {LABEL} - {status.state}",
+                        None, enabled=False)
     if status.detail:
         summary = f"{status.active} - {status.detail}" if status.active else status.detail
         yield core.MenuItem(f"   {summary}", None, enabled=False)
@@ -844,7 +876,10 @@ def menu_items():
         yield core.MenuItem("Stop server", core.action(stop_server))
     else:
         yield core.Menu.SEPARATOR
-        yield core.MenuItem("Start server", core.action(start_server))
+        if status.state == "starting":
+            yield core.MenuItem("Starting server ...", None, enabled=False)
+        else:
+            yield core.MenuItem("Start server", core.action(start_server))
 
     yield core.Menu.SEPARATOR
     yield core.MenuItem("Quit tray (leaves the server running)", core.quit_tray)

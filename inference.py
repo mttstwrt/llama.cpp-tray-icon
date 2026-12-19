@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Shared local inference profiles, command recipes and desktop entry points."""
 import fcntl
+import http.client
 import json
 import os
 from pathlib import Path
@@ -12,9 +13,12 @@ import subprocess
 import sys
 import tempfile
 
+import panel_tools
+
 HERE = Path(__file__).resolve().parent
 HOME = Path.home()
 CONFIG = Path(os.getenv('XDG_CONFIG_HOME') or HOME / '.config') / 'inference-panel/settings.json'
+OPENCODE = CONFIG.parent.parent / 'opencode/opencode.json'
 SOURCE = Path(os.getenv('STRATA_SOURCE') or HOME / 'dev/Strata').expanduser().absolute()
 MODELS = Path(os.getenv('INFERENCE_MODELS') or HOME / 'Models').expanduser().absolute()
 CACHE = Path(os.getenv('XDG_CACHE_HOME') or HOME / '.cache')
@@ -287,6 +291,16 @@ def token(value):
 
 
 def recipe(key, action, name='', variant=''):
+    if action == 'update':
+        try:
+            panel_tools.installed_version(key, binary(key))
+        except (ValueError, OSError, subprocess.SubprocessError) as exc:
+            raise ValueError('Cannot verify this installation. Update it manually.') from exc
+        if key == 'llama':
+            return ['paru', '-S', '--rebuild', 'llama.cpp-cuda-git']
+        if key == 'strata':
+            return [str(SOURCE / 'setup.sh'), '--update', '--no-start']
+        return ['uv', 'tool', 'upgrade', 'muse-inference']
     if action == 'logs':
         return ['journalctl', '--user', '-u', unit(key), '-n', '100', '-f']
     if action == 'pull':
@@ -350,9 +364,105 @@ def status(key):
     owned = state in ('active', 'activating', 'deactivating')
     label = {'unavailable': 'No user bus', 'foreign': 'Unit busy', 'failed': 'Failed',
              'deactivating': 'Stopping'}.get(state)
+    if state == 'failed' and busy:
+        label = 'Port busy'
     if not label:
         label = ('Listening' if busy else 'Starting') if owned else ('Port busy' if busy else 'Stopped')
-    return dict(state=label, port=port, owned=owned, installed=Path(binary(key)).is_file())
+    web_url = f'http://127.0.0.1:{port}/' if label == 'Listening' and key in ('llama', 'strata') else None
+    return dict(state=label, port=port, owned=owned, installed=Path(binary(key)).is_file(), web_url=web_url)
+
+
+def server_json(port, path):
+    # Contact only the managed loopback listener, without proxies or redirects.
+    conn = http.client.HTTPConnection('127.0.0.1', port, timeout=4)
+    try:
+        conn.request('GET', path)
+        response = conn.getresponse()
+        if response.status == 200:
+            data = json.loads(response.read(2**20))
+            if isinstance(data, dict):
+                return data
+    except (OSError, ValueError, http.client.HTTPException):
+        pass
+    finally:
+        conn.close()
+    raise ValueError('Model information unavailable. Wait for loading to finish and retry.')
+
+
+def section(parent, key):
+    value = parent.setdefault(key, {})
+    if not isinstance(value, dict):
+        raise ValueError(f'Expected an object for {key} in OpenCode settings')
+    return value
+
+
+def write_private(path, content):
+    out = tempfile.NamedTemporaryFile(dir=path.parent, delete=False)
+    try:
+        with out:
+            out.write(content)
+        os.replace(out.name, path)
+    finally:
+        Path(out.name).unlink(missing_ok=True)
+
+
+def configure_opencode(key):
+    info = status(key)
+    if info['state'] != 'Listening':
+        raise ValueError('Start a panel-managed server first')
+    port = info['port']
+    rows = server_json(port, '/v1/models').get('data')
+    if not isinstance(rows, list) or not rows or not isinstance(rows[0], dict):
+        raise ValueError('No model available yet. Retry after loading.')
+    row = rows[0]  # The panel starts one model per service.
+    mid = row.get('id')
+    if not isinstance(mid, str) or not mid.strip():
+        raise ValueError('The server returned no model ID')
+    limit = row.get('limit')
+    context = (limit.get('context') if isinstance(limit, dict) else None) or row.get('context_length')
+    if key == 'llama' and not context:
+        props = server_json(port, '/props')
+        defaults = props.get('default_generation_settings')
+        context = defaults.get('n_ctx') if isinstance(defaults, dict) else None
+    if type(context) is not int or context <= 0:
+        raise ValueError('Server reported no context length. Retry after loading.')
+
+    if OPENCODE.is_symlink() or OPENCODE.with_suffix('.jsonc').exists():
+        raise ValueError('OpenCode uses a symlink or JSONC. Configure the provider manually.')
+    original = OPENCODE.read_bytes() if OPENCODE.exists() else None
+    try:
+        cfg = json.loads(original) if original is not None else {}
+    except ValueError as exc:
+        raise ValueError('Invalid opencode.json. Fix the JSON before retrying.') from exc
+    if not isinstance(cfg, dict) or 'provider' in cfg:
+        raise ValueError('Expected an OpenCode v2 JSON configuration')
+    cfg.setdefault('$schema', 'https://opencode.ai/config.json')
+    cfg.setdefault('model', f'{key}/{mid}')
+    provider = section(section(cfg, 'providers'), key)
+    provider.setdefault('name', f'{NAMES[key]} (local)')
+    package = '@opencode/ai/providers/openai-compatible'
+    if provider.setdefault('package', package) != package:
+        raise ValueError(f'OpenCode provider {key} already uses a different package')
+    section(provider, 'settings')['baseURL'] = f'http://127.0.0.1:{port}/v1'
+    model = section(section(provider, 'models'), mid)
+    model.setdefault('name', mid)
+    section(model, 'limit')['context'] = context
+    caps = section(model, 'capabilities')
+    caps.setdefault('tools', True)
+    caps.setdefault('output', ['text'])
+    architecture = row.get('architecture')
+    inputs = architecture.get('input_modalities') if isinstance(architecture, dict) else None
+    if isinstance(inputs, list) and inputs:
+        caps['input'] = inputs
+    if key == 'strata':
+        section(caps, 'reasoning').update(supported=True, effort=['none', 'low', 'medium', 'high', 'xhigh'])
+
+    if original is None or cfg != json.loads(original):
+        OPENCODE.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        if original is not None:
+            write_private(OPENCODE.with_suffix('.json.bak'), original)
+        write_private(OPENCODE, (json.dumps(cfg, indent=2) + '\n').encode())
+    return f'OpenCode configured. Restart OpenCode and select {key}/{mid} in /models.'
 
 
 def checked(args):
@@ -408,7 +518,7 @@ def catalog():
             continue
     return dict(selected=selected, installed=installed, names=NAMES, labels=LABELS,
                 profiles={k: profile(k) for k in NAMES}, pull=PULL,
-                models=files, defaults=defaults)
+                models=files, defaults=defaults, apps=panel_tools.apps())
 
 
 def terminal(args):
@@ -420,6 +530,11 @@ def terminal(args):
 def dispatch(action, key, data):
     if key not in NAMES:
         raise ValueError('Unknown backend')
+    if action == 'launch-app':
+        return panel_tools.launch_app(data['id'], terminal)
+    if action == 'updates':
+        binaries = {k: path for k in NAMES if Path(path := binary(k)).is_file()}
+        return panel_tools.updates(binaries, CACHE / 'inference-panel/updates.json', data.get('force', False))
     if action == 'discover':
         return discover(key, data.get('name', ''))
     if action == 'catalog':
@@ -431,11 +546,15 @@ def dispatch(action, key, data):
         return 'Saved · applies on next start'
     if action in ('start', 'stop', 'restart'):
         return control(key, action, data)
+    if action == 'opencode':
+        return configure_opencode(key)
     if action == 'logs':
         terminal(recipe(key, 'logs'))
         return 'Opened journal'
     if action in ('preview', 'run'):
         kind = data['kind']
+        if kind == 'update' and status(key)['state'] not in ('Stopped', 'Failed'):
+            raise ValueError('Stop the server before updating and check that its port is free.')
         args = recipe(key, kind, data.get('name', ''), data.get('variant', ''))
         if kind == 'remove' and status(key)['owned']:
             raise ValueError('Stop this server before uninstalling')

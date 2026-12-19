@@ -29,6 +29,7 @@ cannot supply - see README.md.
 
 States:
     offline    - the server itself is unreachable (not started / crashed)
+    starting   - a start was requested and the server is not answering yet
     unloaded   - server running, no model loaded
     loading    - server running, a model is loading or downloading
     installing - (strata) a model download/preparation is running
@@ -40,6 +41,7 @@ Configuration lives in tray.conf beside this script (written by setup.py).
 
 # Standard library only above ensure_deps(): the third-party imports below it
 # are what the bootstrap exists to make importable.
+import functools
 import importlib.util
 import json
 import os
@@ -50,7 +52,7 @@ import sys
 import threading
 import time
 import webbrowser
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -174,9 +176,11 @@ POLL_SECONDS = 2.0
 HTTP_TIMEOUT = 1.5          # per request - it is loopback, this is generous
 ACTION_TIMEOUT = 10.0       # load/unload return as soon as the work is queued
 STOP_GRACE_SECONDS = 10.0   # SIGTERM -> SIGKILL window when stopping the server
+START_TIMEOUT_SECONDS = 120.0  # how long a start may still count as `starting`
 
 STATE_COLORS = {
     "offline":    (178, 34, 34),    # dark red   - server unreachable
+    "starting":   (240, 90, 60),    # bright red - tray is bringing the server up
     "unloaded":   (140, 140, 140),  # gray       - server up, nothing loaded
     "loading":    (55, 130, 235),   # blue       - loading / downloading
     "installing": (150, 90, 220),   # violet     - (strata) model install running
@@ -223,11 +227,67 @@ class Status:
 
     @property
     def online(self):
-        return self.state != "offline"
+        # `starting` counts as not up: the server is not answering yet, so
+        # menus keep offering the start controls rather than ones for a
+        # server that is not there.
+        return self.state not in ("offline", "starting")
 
 
 STATUS = Status()
 BACKEND = None           # the backend module, set by run_tray()
+
+# Set from the moment a server start is requested (menu click, --start, or
+# serving a model) until the server answers: the poll shows `starting` in
+# place of `offline`, so the tray does not sit on the same red for "never
+# started" and "coming up". Cleared by the poll the first time the server
+# answers, by a start that raises, or by START_TIMEOUT_SECONDS.
+STARTING = threading.Event()
+_start_deadline = 0.0
+
+
+def begin_start():
+    """Mark a server start as under way."""
+    global _start_deadline
+    STARTING.set()
+    _start_deadline = time.monotonic() + START_TIMEOUT_SECONDS
+
+
+def end_start():
+    """Mark the start as over - the server answered, or the start gave up."""
+    STARTING.clear()
+
+
+def starting(func):
+    """Decorator for a function that brings the server up: `starting` shows
+    from the call until the poll sees the server answer, and a start that
+    raises drops the flag again so the icon returns to `offline` instead of
+    pretending a start is still under way."""
+    @functools.wraps(func)
+    def run(*args, **kwargs):
+        begin_start()
+        try:
+            return func(*args, **kwargs)
+        except BaseException:
+            end_start()
+            raise
+    return run
+
+
+def _shown_status(status):
+    """The status to display. While a start is under way but the server is
+    not answering yet, `offline` becomes `starting` - the icon, tooltip and
+    menu all follow, since this is what the poll thread publishes."""
+    if not STARTING.is_set():
+        return status
+    if status.state == "offline":
+        if time.monotonic() < _start_deadline:
+            return replace(status, state="starting",
+                           detail="waiting for the server ...",
+                           menu_key=f"starting|{status.menu_key}")
+        end_start()                     # the start gave up or hung
+    else:
+        end_start()                     # the server answered: the start worked
+    return status
 
 _wake = threading.Event()      # poll now instead of waiting out the interval
 _stopping = threading.Event()
@@ -373,7 +433,7 @@ def poll_loop(icon):
     icon.visible = True
     while not _stopping.is_set():
         try:
-            apply_status(icon, BACKEND.poll())
+            apply_status(icon, _shown_status(BACKEND.poll()))
         except Exception as exc:     # a dead poll thread means a frozen icon
             print(f"tray: poll failed: {exc}", file=sys.stderr)
         _wake.wait(POLL_SECONDS)
@@ -400,10 +460,13 @@ def run_tray(backend):
     from pystray import Menu, MenuItem
 
     BACKEND = backend
+    # A --start whose server has not answered yet: do not flash `offline`
+    # before the first poll replaces it.
+    initial = "starting" if STARTING.is_set() else "offline"
     icon = pystray.Icon(
         backend.ICON_NAME,
-        ICONS["offline"],
-        f"{backend.LABEL} - offline",
+        ICONS[initial],
+        f"{backend.LABEL} - {initial}",
         menu=Menu(backend.menu_items),
     )
     icon.run(setup=poll_loop)

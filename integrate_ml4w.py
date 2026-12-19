@@ -131,6 +131,11 @@ def install(files):
             out.write(content)
         Path(out.name).chmod(path.stat().st_mode & 0o777 if path.exists() else 0o644)
         Path(out.name).replace(path)
+    # Atomic replacement of an imported component can escape QuickShell's
+    # file watcher. Notify it once, after all components are in place.
+    shell = BAR.parent / 'shell.qml'
+    if any(path.parent == BAR for path in files) and shell.is_file() and not shell.is_symlink():
+        shell.touch()
 
 
 if __name__ == '__main__':

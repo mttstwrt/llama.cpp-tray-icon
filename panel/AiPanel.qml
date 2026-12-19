@@ -44,6 +44,33 @@ Rectangle {
     property string targetKey
     property var drafts: ({})
     property bool hasEngines: !!db && db.installed.length > 0
+    property var updates: ({})
+    readonly property string lastCheck: {
+        let checked = Object.values(updates).map(item => item.checked || 0)
+        let latest = Math.max(0, ...checked)
+        return latest ? Qt.formatDateTime(new Date(latest * 1000), "ddd h:mm AP") : ""
+    }
+    readonly property int updateCount: Object.values(updates).filter(item => item.available).length
+    function checkUpdates(force = false) {
+        if (checker.running) return
+        checker.command = base.concat(["updates", "strata", JSON.stringify({force: force})])
+        checker.running = true
+    }
+    Timer {
+        interval: 60 * 60 * 1000
+        running: true; repeat: true; triggeredOnStart: true
+        onTriggered: win.checkUpdates()
+    }
+    Process {
+        id: checker
+        stdout: SplitParser {
+            onRead: line => {
+                let reply = JSON.parse(line)
+                if (reply.result) win.updates = reply.result
+                else { win.failed = true; win.message = reply.error }
+            }
+        }
+    }
     function pickModel(path) {
         let inherited = key === "strata" ? {context:"", resident:"", reserve:""} : {}
         draft = Object.assign({}, draft, inherited, {model:path})
@@ -123,7 +150,8 @@ Rectangle {
                     let selected = win.db && result.installed.includes(win.key) ? win.key : result.selected
                     win.db = result
                     win.selectBackend(selected)
-                    if (!win.hasEngines) win.page = 2
+                    if (!win.hasEngines && win.page < 2) win.page = 2
+                    win.checkUpdates()
                 } else if (win.operation === "discover") {
                     win.suggestions = result
                     if (win.visible) choices.open()
@@ -216,7 +244,7 @@ Rectangle {
         }
         RowLayout {
             spacing: 10
-            visible: win.hasEngines && win.page !== 2
+            visible: win.hasEngines && win.page < 2
             enabled: !job.running
             Repeater {
                 model: win.db ? win.db.installed : []
@@ -264,17 +292,17 @@ Rectangle {
         RowLayout {
             spacing: 24
             Repeater {
-                model: ["Server", "Get models", "Backends"]
+                model: ["Server", "Get models", "Backends" + (win.updateCount ? "  · " + win.updateCount : ""), "Apps"]
                 Button {
                     id: tab
-                    enabled: !job.running && (win.hasEngines || index === 2)
+                    enabled: !job.running && (win.hasEngines || index >= 2)
                     opacity: enabled ? 1 : 0.45
                     required property int index
                     required property string modelData
                     readonly property bool selected: win.page === index
                     padding: 0
                     implicitHeight: 37
-                    onClicked: win.page = index
+                    onClicked: { win.page = index; win.message = "" }
                     Accessible.name: modelData
                     contentItem: Copy {
                         text: tab.modelData; font.weight: Font.DemiBold
@@ -289,7 +317,7 @@ Rectangle {
                 }
             }
             Item { Layout.fillWidth: true }
-            Caption { visible: win.page !== 2; text: "127.0.0.1:" + (win.current.port || "…"); font.family: "monospace" }
+            Caption { visible: win.page < 2; text: "127.0.0.1:" + (win.current.port || "…"); font.family: "monospace" }
         }
         StackLayout {
             currentIndex: win.page
@@ -351,6 +379,31 @@ Rectangle {
                 }
                 Item { Layout.fillHeight: true }
                 RowLayout {
+                    spacing: 8
+                    Action {
+                        text: "Set up OpenCode"
+                        enabled: win.current.state === "Listening"
+                        onClicked: win.request("opencode")
+                    }
+                    Action {
+                        text: "Open Web UI ↗"
+                        visible: win.key === "llama" || win.key === "strata"
+                        enabled: !!win.current.web_url
+                        onClicked: {
+                            win.failed = !Qt.openUrlExternally(win.current.web_url)
+                            win.message = win.failed ? "Could not open the browser." : ""
+                        }
+                    }
+                    Caption {
+                        Layout.fillWidth: true
+                        visible: win.key === "muse" || win.current.state !== "Listening"
+                        text: win.key === "muse" ? "Muse has no built-in Web UI."
+                            : "Start the server to connect."
+                        wrapMode: Text.WordWrap
+                    }
+                    Item { Layout.fillWidth: true; visible: win.key !== "muse" && win.current.state === "Listening" }
+                }
+                RowLayout {
                     Action { text: "Logs"; onClicked: win.request("logs") }
                     Item { Layout.fillWidth: true }
                     Action { text: "Save"; onClicked: win.request("save", win.draft) }
@@ -394,14 +447,24 @@ Rectangle {
             }
             ColumnLayout {
                 spacing: 14
-                Copy { text: "Manage backends"; font.pixelSize: 20; font.bold: true }
+                RowLayout {
+                    Copy { text: "Manage backends"; font.pixelSize: 20; font.bold: true; Layout.fillWidth: true }
+                    Action {
+                        text: checker.running ? "Checking…" : "Check for updates"
+                        enabled: !checker.running && win.hasEngines
+                        onClicked: win.checkUpdates(true)
+                    }
+                }
                 Repeater {
                     model: win.db ? Object.keys(win.db.names) : []
                     Rectangle {
                         id: packageRow
                         required property string modelData
                         readonly property bool installed: win.db.installed.includes(modelData)
-                        Layout.fillWidth: true; implicitHeight: 96
+                        readonly property var update: win.updates[modelData] || ({})
+                        readonly property string state: (win.serverStates[modelData] || {}).state || ""
+                        readonly property bool canUpdate: state === "Stopped" || state === "Failed"
+                        Layout.fillWidth: true; implicitHeight: 100
                         color: win.fill; radius: 12
                         RowLayout {
                             anchors.fill: parent; anchors.margins: 14
@@ -410,9 +473,23 @@ Rectangle {
                                 Copy { text: win.db.names[packageRow.modelData]; font.bold: true }
                                 Caption {
                                     Layout.fillWidth: true; wrapMode: Text.WordWrap
-                                    text: (packageRow.installed ? "Installed" : "Available") + "  ·  " +
-                                        ({llama:"Arch CUDA package · paru",strata:"Source checkout · removal archives files",muse:"CUDA · uv tool · Python 3.12"})[packageRow.modelData]
+                                    text: packageRow.installed && packageRow.update.version
+                                        ? "Installed · " + (packageRow.modelData === "strata"
+                                            ? packageRow.update.version.slice(0, 10) : packageRow.update.version)
+                                        : ({llama:"Arch CUDA package · paru",strata:"Source checkout · Git",muse:"CUDA · uv tool · Python 3.12"})[packageRow.modelData]
                                 }
+                                Caption {
+                                    Layout.fillWidth: true
+                                    visible: packageRow.installed
+                                    color: packageRow.update.available ? win.accent : win.soft
+                                    text: packageRow.update.message || (checker.running ? "Checking…" : "Not checked")
+                                }
+                            }
+                            Action {
+                                visible: packageRow.installed && !!packageRow.update.available
+                                active: true
+                                enabled: packageRow.canUpdate && !checker.running
+                                text: "Update"; onClicked: win.review("update", packageRow.modelData)
                             }
                             Action {
                                 visible: packageRow.modelData === "strata" && packageRow.installed
@@ -426,7 +503,46 @@ Rectangle {
                         }
                     }
                 }
-                Caption { text: "Review each command before running it. Refresh after setup." }
+                Caption {
+                    Layout.fillWidth: true; wrapMode: Text.WordWrap
+                    text: "Stop a running server before updating. Refresh after the command finishes."
+                }
+                Item { Layout.fillHeight: true }
+            }
+            ColumnLayout {
+                spacing: 14
+                Copy { text: "Installed apps"; font.pixelSize: 20; font.bold: true }
+                GridLayout {
+                    Layout.fillWidth: true
+                    columns: 2; columnSpacing: 12; rowSpacing: 12
+                    Repeater {
+                        model: win.db ? win.db.apps : []
+                        Button {
+                            id: launcher
+                            required property var modelData
+                            Layout.fillWidth: true; Layout.preferredWidth: 1
+                            implicitHeight: 78
+                            padding: 16
+                            Accessible.name: "Open " + modelData.name + " · " + modelData.mode
+                            onClicked: win.request("launch-app", {id: modelData.id})
+                            contentItem: RowLayout {
+                                ColumnLayout {
+                                    Layout.fillWidth: true
+                                    Copy { text: launcher.modelData.name; font.bold: true; font.pixelSize: 16 }
+                                    Caption { text: launcher.modelData.mode }
+                                }
+                                Copy { text: "↗"; color: win.accent; font.pixelSize: 21 }
+                            }
+                            background: Rectangle {
+                                radius: 12
+                                color: launcher.hovered || launcher.down ? win.hover : win.fill
+                                border.color: launcher.visualFocus ? win.accent : win.line
+                                border.width: launcher.visualFocus ? 2 : 1
+                            }
+                        }
+                    }
+                }
+                Caption { visible: !!win.db && !win.db.apps.length; text: "No supported apps found on PATH." }
                 Item { Layout.fillHeight: true }
             }
         }
@@ -434,7 +550,10 @@ Rectangle {
             Layout.fillWidth: true
             Layout.preferredHeight: 34
             maximumLineCount: 2; wrapMode: Text.Wrap
-            text: job.running ? "Working…" : win.message || "Save keeps your edits. Start or restart applies them together."
+            text: job.running ? "Working…" : win.message || (win.page === 3
+                ? "Refresh to find newly installed apps."
+                : win.page === 2 ? (win.lastCheck ? "Last check " + win.lastCheck + "  ·  " : "") + "Checks every 12 hours."
+                : "Save keeps your edits. Start or restart applies them together.")
             color: win.failed && win.message ? win.danger : win.soft
         }
     }

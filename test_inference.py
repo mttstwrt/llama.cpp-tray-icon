@@ -1,3 +1,4 @@
+import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -15,6 +16,71 @@ class Recipes(unittest.TestCase):
                                   MODELS=self.root, HUB=self.root / 'hub')
         override.start()
         self.addCleanup(override.stop)
+
+    def test_connections(self):
+        with patch.object(app, 'service', return_value=('active', 9321)), \
+             patch.object(app, 'listening', return_value=True):
+            for key in app.NAMES:
+                self.assertEqual(app.status(key)['web_url'],
+                                 None if key == 'muse' else 'http://127.0.0.1:9321/')
+        with patch.object(app, 'service', return_value=('inactive', None)), \
+             patch.object(app, 'listening', return_value=True):
+            self.assertIsNone(app.status('llama')['web_url'])
+            with self.assertRaises(ValueError):
+                app.dispatch('opencode', 'llama', {})
+
+    def test_opencode(self):
+        path = self.root / 'opencode.json'
+        original = b'{"model":"custom/a","providers":{"custom":{},"strata":{"models":{"old":{}}}}}'
+        path.write_bytes(original)
+        row = {'id':'local', 'limit':{'context':32000}}
+        with patch.object(app, 'OPENCODE', path), \
+             patch.object(app, 'status', return_value=dict(state='Listening', port=9123)), \
+             patch.object(app, 'server_json', return_value={'data':[row]}) as get:
+            app.dispatch('opencode', 'strata', {})
+            get.assert_called_with(9123, '/v1/models')
+            app.dispatch('opencode', 'strata', {})
+            self.assertEqual(path.with_suffix('.json.bak').read_bytes(), original)
+            cfg = json.loads(path.read_text())
+            self.assertEqual(cfg['model'], 'custom/a')
+            self.assertIn('custom', cfg['providers'])
+            provider = cfg['providers']['strata']
+            self.assertIn('old', provider['models'])
+            self.assertEqual(provider['settings']['baseURL'], 'http://127.0.0.1:9123/v1')
+            model = provider['models']['local']
+            self.assertEqual(model['limit']['context'], 32000)
+            self.assertIn('xhigh', model['capabilities']['reasoning']['effort'])
+            for invalid in ('bad', '[]', '{"providers":null}'):
+                path.write_text(invalid)
+                with self.assertRaises(ValueError):
+                    app.dispatch('opencode', 'strata', {})
+                self.assertEqual(path.read_text(), invalid)
+
+    def test_new_opencode(self):
+        for key in ('llama', 'muse'):
+            path = self.root / key / 'opencode.json'
+            row = {'id':'model-a'}
+            if key == 'muse':
+                row['context_length'] = 8192
+            with patch.object(app, 'OPENCODE', path), \
+                 patch.object(app, 'status', return_value=dict(state='Listening', port=9123)), \
+                 patch.object(app, 'server_json', side_effect=[
+                     {'data':[row]}, {'default_generation_settings':{'n_ctx':8192}}]):
+                app.dispatch('opencode', key, {})
+            cfg = json.loads(path.read_text())
+            self.assertEqual(cfg['model'], key + '/model-a')
+            provider = cfg['providers'][key]
+            self.assertEqual(provider['package'], '@opencode/ai/providers/openai-compatible')
+            self.assertEqual(provider['models']['model-a']['limit']['context'], 8192)
+
+    def test_opencode_unready_or_invalid(self):
+        path = self.root / 'opencode.json'
+        with patch.object(app, 'OPENCODE', path), \
+             patch.object(app, 'status', return_value=dict(state='Listening', port=9123)):
+            for data in ([], [{}], [{'id': 'a', 'limit': 'unknown'}], [{'id': 'a', 'context_length': 0}]):
+                with patch.object(app, 'server_json', return_value={'data': data}), self.assertRaises(ValueError):
+                    app.configure_opencode('strata')
+            self.assertFalse(path.exists())
 
     def test_llama(self):
         model = self.root / 'a b.gguf'
@@ -235,3 +301,14 @@ class Recipes(unittest.TestCase):
         upgraded = ml.patch_bar(original)
         self.assertIn('theme: Theme', upgraded)
         self.assertEqual(ml.patch_bar(upgraded), upgraded)
+
+    def test_panel_update_notifies_quickshell(self):
+        import integrate_ml4w as ml
+        import os
+        shell = self.root / 'shell.qml'
+        shell.write_text('ShellRoot {}')
+        os.utime(shell, (1, 1))
+        with patch.multiple(ml, BAR=self.root / 'StatusbarApp', BACKUP=self.root / 'backup'):
+            ml.install({ml.BAR / 'AiPanel.qml': 'updated'})
+        self.assertGreater(shell.stat().st_mtime, 1)
+        self.assertEqual(shell.read_text(), 'ShellRoot {}')

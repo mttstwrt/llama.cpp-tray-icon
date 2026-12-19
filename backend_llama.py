@@ -148,6 +148,7 @@ def server_pids():
     return core.pids_matching(_is_router)
 
 
+@core.starting
 def start_server():
     if server_pids():
         # A previous stop may still be draining. Wait for it instead of
@@ -162,6 +163,7 @@ def start_server():
     try:
         core._get("/v1/models")           # something else already serves the port
         print("tray: a server is already serving the port - nothing to start")
+        core.end_start()                  # nothing is coming up: drop `starting`
         return
     except (requests.RequestException, ValueError):
         pass
@@ -256,7 +258,10 @@ def menu_items():
         yield core.MenuItem("Stop server", core.action(stop_server))
     else:
         yield core.Menu.SEPARATOR
-        yield core.MenuItem("Start server", core.action(start_server))
+        if status.state == "starting":
+            yield core.MenuItem("Starting server ...", None, enabled=False)
+        else:
+            yield core.MenuItem("Start server", core.action(start_server))
 
     yield core.Menu.SEPARATOR
     yield core.MenuItem("Quit tray (leaves the server running)", core.quit_tray)

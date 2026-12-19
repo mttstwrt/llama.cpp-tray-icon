@@ -57,6 +57,18 @@ from ~/.local/share/applications. The installer embeds the checkout path.
 3. **Logs** follows the journal. **Listening** means the port accepts TCP
    connections. Check the journal for model readiness. **Port busy** indicates
    another listener. Stop it separately or change ports.
+4. Once the server is listening, **Open Web UI** opens llama.cpp or Strata
+   in your default browser. Muse has no built-in chat page.
+5. **Set up OpenCode** adds the running model to OpenCode v2 for any of the
+   three backends. It reads the live port, model ID and context length. If
+   the model is still loading, retry when ready. Restart OpenCode and use
+   `/models` to select it. Repeat setup after changing models, ports or context.
+
+Setup updates `~/.config/opencode/opencode.json` (respecting `XDG_CONFIG_HOME`),
+keeps the previous file as `opencode.json.bak`, and preserves an existing
+default model. It sets the default when none is configured. JSONC and
+symlinked configs require manual setup. Both actions use only panel-managed
+servers.
 
 | Backend | Default port | Controls |
 | --- | --- | --- |
@@ -74,6 +86,34 @@ The panel binds servers to loopback. It controls only recognized
 `inference-panel-{llama,strata,muse}.service` user units. Closing the UI leaves
 them running. Profiles live in `~/.config/inference-panel/settings.json`
 (or under `$XDG_CONFIG_HOME`).
+
+## Apps and backend updates
+
+**Apps** lists installed shortcuts independently of the selected server. Codex,
+Claude Code, Antigravity CLI (`agy`) and OpenCode use the configured terminal.
+Claude Desktop, Antigravity, ChatGPT and T3 Code (including Nightly) launch
+directly. **Refresh** rescans PATH, including `~/.local/bin`. The registry in
+`panel_tools.py` defines the app IDs, names, launch modes and executable names.
+The launcher does not install apps or change their model settings.
+
+**Backends** shows an update count and the installed revision or version.
+QuickShell checks in the background on startup and reuses results for 12 hours
+under `$XDG_CACHE_HOME/inference-panel` (default `~/.cache/inference-panel`).
+The embedded bar can check while closed. The standalone panel checks while
+its process runs. **Check for updates** bypasses the cache.
+
+- llama.cpp compares the commit in the installed Arch CUDA Git package
+  against upstream master on GitHub. Update rebuilds it with paru.
+- Strata compares the local commit against the official GitHub main branch.
+  Update runs `setup.sh --update --no-start`. Commit counts include development
+  changes between releases.
+- Muse compares its uv tool version with PyPI using Python's `packaging`
+  module (`python-packaging` on Arch). Update runs `uv tool upgrade muse-inference`.
+
+GitHub receives the installed commit IDs for comparisons. Unrecognized
+installations require manual checks. Stop the server, choose **Update**,
+review the command and choose **Run in terminal**. Refresh once it finishes.
+No update is installed automatically.
 
 ## Installing engines and models
 
@@ -121,14 +161,19 @@ unload models and to start, restart or stop the server. Two backends:
 
 The icon colour is the state at a glance:
 
-| colour   | state        | meaning                                          |
-| -------- | ------------ | ------------------------------------------------ |
-| red      | `offline`    | the server is unreachable (not started/crashed)  |
-| grey     | `unloaded`   | server up, no model loaded                       |
-| blue     | `loading`    | a model is loading or downloading                |
-| violet   | `installing` | (Strata) a model download/preparation is running |
-| green    | `loaded`     | a model is resident and idle                     |
-| amber    | `running`    | a loaded model is processing a request           |
+| colour       | state        | meaning                                          |
+| ------------ | ------------ | ------------------------------------------------ |
+| red          | `offline`    | the server is unreachable (not started/crashed)  |
+| bright red   | `starting`   | the tray is starting the server (not answering yet) |
+| grey         | `unloaded`   | server up, no model loaded                       |
+| blue         | `loading`    | a model is loading or downloading                |
+| violet       | `installing` | (Strata) a model download/preparation is running |
+| green        | `loaded`     | a model is resident and idle                     |
+| amber        | `running`    | a loaded model is processing a request           |
+
+Asking the tray to start a server — the menu item, `--start`, or (Strata)
+serving a model — shows `starting` until the server answers, so the icon no
+longer goes straight from `offline` to whatever state comes first.
 
 ## Quick start
 
