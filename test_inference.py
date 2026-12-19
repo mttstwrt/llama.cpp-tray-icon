@@ -321,6 +321,7 @@ class Recipes(unittest.TestCase):
         shell.write_text('ShellRoot {}')
         os.utime(shell, (1, 1))
         with patch.multiple(ml, BAR=self.root / 'StatusbarApp', BACKUP=self.root / 'backup'):
-            ml.install({ml.BAR / 'AiPanel.qml': 'updated'})
+            self.assertTrue(ml.install({ml.BAR / 'AiPanel.qml': 'new'}))
+            self.assertFalse(ml.install({ml.BAR / 'AiPanel.qml': 'updated'}))
         self.assertGreater(shell.stat().st_mtime, 1)
         self.assertEqual(shell.read_text(), 'ShellRoot {}')

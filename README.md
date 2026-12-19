@@ -24,7 +24,9 @@ dependencies described below. Commands open in `kitty --hold` by default. Set
 This checkout includes an integration for the ML4W statusbar with CalendarPanel,
 StrataApp and Lua keybindings. Run `python3 integrate_ml4w.py` to preview the
 files it would change. Run `python3 integrate_ml4w.py --apply` to install or
-refresh the two QML components after updates. The installer checks the bar
+refresh the panel's QML components after updates. A running bar reloads
+changed components by itself. When an update adds new component files, restart
+QuickShell once with `qs kill && qs -d`; the installer says when. The installer checks the bar
 layout before writing. First-time backups of existing files are under
 `~/.local/state/inference-panel/ml4w-backup/`.
 

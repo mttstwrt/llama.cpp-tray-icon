@@ -117,8 +117,12 @@ Categories=Utility;
 
 
 def install(files):
+    """Write files. Returns True when QuickShell must restart to load them."""
     if not files:
-        return
+        return False
+    # A running QuickShell picks up changed components on reload, but not
+    # files newly added to the module; those need a restart.
+    added = any(path.parent == BAR and not path.exists() for path in files)
     BACKUP.mkdir(parents=True, exist_ok=True)
     for path in files:
         if path.is_symlink():
@@ -137,6 +141,7 @@ def install(files):
     shell = BAR.parent / 'shell.qml'
     if any(path.parent == BAR for path in files) and shell.is_file() and not shell.is_symlink():
         shell.touch()
+    return added
 
 
 if __name__ == '__main__':
@@ -147,5 +152,8 @@ if __name__ == '__main__':
     for path in changes:
         print(path)
     if options.apply:
-        install(changes)
+        restart = install(changes)
         print(f'Original files backed up under {BACKUP}')
+        if restart:
+            print('New panel components were added. Restart QuickShell to load them:\n'
+                  '  qs kill && qs -d')
