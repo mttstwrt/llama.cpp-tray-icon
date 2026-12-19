@@ -1,0 +1,542 @@
+pragma ComponentBehavior: Bound
+import Quickshell.Io
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+
+Rectangle {
+    id: win
+    required property string script
+    signal dismissed()
+    radius: 20
+    border.color: line
+    implicitWidth: 586
+    implicitHeight: 652
+    // The bar supplies its live Theme singleton. Other hosts may pass a
+    // Material color map or leave it empty to follow the Qt application palette.
+    property var theme: ({})
+    SystemPalette { id: systemColors }
+    color: theme.background || systemColors.window
+    readonly property color ink: theme.on_surface || systemColors.windowText
+    readonly property color soft: theme.on_surface_variant || systemColors.windowText
+    readonly property color accent: theme.primary || systemColors.highlight
+    readonly property color accentInk: theme.on_primary || systemColors.highlightedText
+    readonly property color selectedFill: theme.primary_container || systemColors.highlight
+    readonly property color selectedInk: theme.on_primary_container || systemColors.highlightedText
+    readonly property color line: theme.outline_variant || systemColors.mid
+    readonly property color outline: theme.outline || systemColors.mid
+    readonly property color fill: theme.surface_container || systemColors.button
+    readonly property color hover: theme.surface_container_highest || systemColors.alternateBase
+    readonly property color fieldFill: theme.surface_container_lowest || systemColors.base
+    readonly property color danger: theme.error || systemColors.windowText
+    readonly property color scrim: theme.scrim || systemColors.shadow
+    property var db: null
+    property var serverStates: ({})
+    property string key: "strata"
+    property int page: 0
+    property var draft: ({})
+    property var current: serverStates[key] || ({})
+    property string message: ""
+    property bool failed: false
+    property var pending: null
+    property string operation
+    property var suggestions: ({rows: [], note: ""})
+    property string targetKey
+    property var drafts: ({})
+    property bool hasEngines: !!db && db.installed.length > 0
+    function pickModel(path) {
+        let inherited = key === "strata" ? {context:"", resident:"", reserve:""} : {}
+        draft = Object.assign({}, draft, inherited, {model:path})
+        modelPath.cursorPosition = path.length
+    }
+    function cycle(field) {
+        let options = field === "cache" ? ["f16","q8_0","q4_0"] : field === "dflash" ? ["auto","on","off"] : ["on","off"]
+        let next = Object.assign({}, draft)
+        next[field] = options[(options.indexOf(draft[field]) + 1) % options.length]
+        draft = next
+        message = ""
+    }
+    readonly property var base: ["python3", script]
+
+    function edit(field, value) {
+        draft[field] = value
+        message = ""
+    }
+    function selectBackend(k) {
+        if (draft.model !== undefined) drafts[key] = draft
+        key = k
+        draft = Object.assign({}, drafts[k] || db.profiles[k])
+        message = ""
+        download.text = k === "muse" ? "glimmer_1_5" : ""
+        variant.text = ""
+    }
+    function request(op, data = {}, backend = key) {
+        if (job.running) return
+        operation = op
+        targetKey = backend
+        message = ""
+        job.command = base.concat([op, backend, JSON.stringify(data)])
+        job.running = true
+    }
+    function review(kind, backend = key) {
+        pending = {kind: kind, name: download.text.trim(), variant: variant.text.trim()}
+        request("preview", pending, backend)
+    }
+    function refresh() {
+        if (!poll.running) poll.running = true
+    }
+    Component.onCompleted: if (visible) { request("catalog"); refresh() }
+    onVisibleChanged: {
+        if (visible) {
+            if (!db) request("catalog")
+            refresh()
+            forceActiveFocus()
+        } else { picker.close(); confirm.close(); choices.close() }
+    }
+    Shortcut {
+        sequence: "Escape"
+        enabled: win.visible && !confirm.visible && !picker.visible && !choices.visible
+        onActivated: win.dismissed()
+    }
+    Timer { interval: 3500; running: win.visible; repeat: true; onTriggered: win.refresh() }
+
+    Process {
+        id: poll
+        command: win.base.concat(["status"])
+        stdout: SplitParser {
+            onRead: line => {
+                let data = JSON.parse(line)
+                if (data.result) win.serverStates = data.result
+                else { win.failed = true; win.message = data.error }
+            }
+        }
+    }
+    Process {
+        id: job
+        stdout: SplitParser {
+            onRead: line => {
+                let reply = JSON.parse(line)
+                win.failed = !!reply.error
+                if (reply.error) { win.message = reply.error; return }
+                let result = reply.result
+                if (win.operation === "catalog") {
+                    let selected = win.db && result.installed.includes(win.key) ? win.key : result.selected
+                    win.db = result
+                    win.selectBackend(selected)
+                    if (!win.hasEngines) win.page = 2
+                } else if (win.operation === "discover") {
+                    win.suggestions = result
+                    if (win.visible) choices.open()
+                } else if (win.operation === "preview") {
+                    win.pending.confirmed = result
+                    preview.text = result
+                    if (win.visible) confirm.open()
+                } else {
+                    if (["save","start","restart"].includes(win.operation))
+                        win.db.profiles[win.key] = Object.assign({}, win.draft)
+                    win.message = result
+                    win.refresh()
+                }
+            }
+        }
+        stderr: SplitParser { onRead: line => { win.message = line; win.failed = true } }
+    }
+
+    component Copy: Text {
+        color: win.ink
+        font.family: "Fira Sans"
+        font.pixelSize: 15
+        textFormat: Text.PlainText
+        elide: Text.ElideRight
+    }
+    component Caption: Copy {
+        color: win.soft
+        font.pixelSize: 13
+        font.weight: Font.Medium
+    }
+    component Action: Button {
+        id: button
+        property bool active: false
+        property bool destructive: false
+        implicitHeight: 40
+        implicitWidth: Math.max(72, contentItem.implicitWidth + 28)
+        opacity: enabled ? 1 : 0.42
+        contentItem: Copy {
+            text: button.text
+            font.weight: Font.DemiBold
+            color: button.active ? win.accentInk : button.destructive ? win.danger : win.ink
+            horizontalAlignment: Text.AlignHCenter
+            verticalAlignment: Text.AlignVCenter
+        }
+        background: Rectangle {
+            radius: 10
+            color: button.active ? win.accent : button.hovered ? win.hover : win.fill
+            border.color: button.visualFocus ? win.ink : button.active ? win.accent : win.line
+            border.width: button.visualFocus ? 2 : 1
+            opacity: button.down ? 0.7 : 1
+        }
+    }
+    component Field: TextField {
+        id: input
+        Layout.fillWidth: true
+        implicitHeight: 43
+        leftPadding: 12
+        font.pixelSize: 14
+        color: win.ink
+        selectByMouse: true
+        selectionColor: win.accent
+        selectedTextColor: win.accentInk
+        placeholderTextColor: win.soft
+        background: Rectangle {
+            color: win.fieldFill; radius: 9
+            border.color: input.activeFocus ? win.accent : win.line
+        }
+    }
+
+    ColumnLayout {
+        anchors.fill: parent
+        anchors.margins: 24
+        spacing: 15
+        RowLayout {
+            spacing: 12
+            Row {
+                spacing: 3
+                Repeater {
+                    model: [10, 21, 30, 16, 23]
+                    Rectangle {
+                        required property int modelData
+                        y: (30-height)/2; width: 4; radius: 2
+                        height: modelData; color: win.accent
+                    }
+                }
+            }
+            Copy { text: "AI control panel"; font.pixelSize: 24; font.bold: true; Layout.fillWidth: true }
+            Action { text: "Refresh"; enabled: !job.running; onClicked: { win.request("catalog"); win.refresh() } }
+            Action { text: "×"; implicitWidth: 40; Accessible.name: "Hide panel"; onClicked: win.dismissed() }
+        }
+        RowLayout {
+            spacing: 10
+            visible: win.hasEngines && win.page !== 2
+            enabled: !job.running
+            Repeater {
+                model: win.db ? win.db.installed : []
+                Button {
+                    id: engine
+                    required property string modelData
+                    readonly property bool selected: win.key === modelData
+                    readonly property var info: win.serverStates[modelData] || ({})
+                    Layout.fillWidth: true
+                    Layout.preferredWidth: 1
+                    implicitHeight: 78
+                    leftPadding: 14
+                    Accessible.name: titleText.text + " " + stateText.text
+                    onClicked: win.selectBackend(modelData)
+                    background: Rectangle {
+                        color: engine.selected ? win.selectedFill : engine.hovered ? win.hover : win.fill
+                        radius: 14
+                        border.color: engine.visualFocus ? win.ink : engine.selected ? win.accent : win.line
+                    }
+                    contentItem: ColumnLayout {
+                        spacing: 4
+                        Copy {
+                            id: titleText
+                            text: win.db ? win.db.names[engine.modelData] : engine.modelData
+                            font.bold: true; font.pixelSize: 17
+                            color: engine.selected ? win.selectedInk : win.ink
+                        }
+                        RowLayout {
+                            Rectangle {
+                                implicitHeight: 7; implicitWidth: 7; radius: 4
+                                color: engine.info.owned ? (engine.selected ? win.selectedInk : win.accent)
+                                    : engine.info.state === "Port busy" ? (win.theme.tertiary || win.ink) : win.outline
+                            }
+                            Caption {
+                                id: stateText
+                                color: engine.selected ? win.selectedInk : win.soft
+                                text: engine.info.installed === false ? "Not installed" : engine.info.state || "Checking…"
+                                Layout.fillWidth: true
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        RowLayout {
+            spacing: 24
+            Repeater {
+                model: ["Server", "Get models", "Backends"]
+                Button {
+                    id: tab
+                    enabled: !job.running && (win.hasEngines || index === 2)
+                    opacity: enabled ? 1 : 0.45
+                    required property int index
+                    required property string modelData
+                    readonly property bool selected: win.page === index
+                    padding: 0
+                    implicitHeight: 37
+                    onClicked: win.page = index
+                    Accessible.name: modelData
+                    contentItem: Copy {
+                        text: tab.modelData; font.weight: Font.DemiBold
+                        color: tab.selected || tab.hovered ? win.accent : win.soft
+                    }
+                    background: Item {
+                        Rectangle {
+                            anchors.bottom: parent.bottom; width: parent.width; height: 2
+                            color: tab.visualFocus ? win.ink : tab.selected ? win.accent : "transparent"
+                        }
+                    }
+                }
+            }
+            Item { Layout.fillWidth: true }
+            Caption { visible: win.page !== 2; text: "127.0.0.1:" + (win.current.port || "…"); font.family: "monospace" }
+        }
+        StackLayout {
+            currentIndex: win.page
+            Layout.minimumHeight: 0
+            Layout.fillHeight: true
+            Layout.fillWidth: true
+            enabled: !!win.db && !job.running
+            ColumnLayout {
+                spacing: 10
+                Caption { text: win.key === "strata" ? "Run configuration" : "Model file" }
+                RowLayout {
+                    Field {
+                        id: modelPath
+                        text: win.draft.model || ""
+                        placeholderText: win.key === "muse" ? "Default pulled checkpoint" : "Choose a model or enter a full path"
+                        onTextEdited: {
+                            win.edit("model", text.trim())
+                            if (win.key === "strata") {
+                                win.draft.context = ""; win.draft.resident = ""; win.draft.reserve = ""
+                            }
+                        }
+                        onEditingFinished: if (text.trim() === win.draft.model) win.draft = Object.assign({}, win.draft)
+                    }
+                    Action { text: "Browse"; onClicked: picker.open() }
+                }
+                GridLayout {
+                    columns: 3; columnSpacing: 12; rowSpacing: 9
+                    Repeater {
+                        model: win.db ? Object.keys(win.db.profiles[win.key]).filter(f => f !== "model") : []
+                        ColumnLayout {
+                            required property string modelData
+                            Layout.fillWidth: true
+                            Layout.preferredWidth: 1
+                            readonly property bool choice: ["dflash","kv","cache"].includes(modelData)
+                            Caption { text: win.db.labels[parent.modelData] }
+                            Action {
+                                visible: parent.choice
+                                Layout.fillWidth: true
+                                active: win.draft[parent.modelData] === "on"
+                                text: (win.draft[parent.modelData] || "") + "  ↻"
+                                onClicked: win.cycle(parent.modelData)
+                            }
+                            Field {
+                                visible: !parent.choice
+                                text: win.draft[parent.modelData] || ""
+                                placeholderText: parent.modelData === "vision" ? "Optional .ptn"
+                                    : (win.db.defaults[win.draft.model] || {})[parent.modelData] || "Default"
+                                onTextEdited: win.edit(parent.modelData, text.trim())
+                            }
+                        }
+                    }
+                }
+                Caption {
+                    Layout.fillWidth: true
+                    text: win.key === "muse" ? "Leave the model blank to use Muse’s selection."
+                        : win.key === "strata" ? "Blank fields inherit the profile. Set resident KV to 0 to keep all KV in VRAM."
+                        : "GPU layers accepts auto or a count. Context 0 uses the model default."
+                    wrapMode: Text.WordWrap
+                }
+                Item { Layout.fillHeight: true }
+                RowLayout {
+                    Action { text: "Logs"; onClicked: win.request("logs") }
+                    Item { Layout.fillWidth: true }
+                    Action { text: "Save"; onClicked: win.request("save", win.draft) }
+                    Action { text: "Stop"; destructive: true; enabled: !!win.current.owned; onClicked: win.request("stop") }
+                    Action {
+                        text: win.current.owned ? "Apply & restart" : "Start model"
+                        active: true
+                        enabled: !!win.current.installed
+                        onClicked: win.request(win.current.owned ? "restart" : "start", win.draft)
+                    }
+                }
+            }
+            ColumnLayout {
+                spacing: 9
+                property var hints: win.db ? win.db.pull[win.key] : ["","","",""]
+                Caption { text: parent.hints[0] }
+                Field { id: download; placeholderText: parent.hints[1] }
+                Caption { text: parent.hints[2] }
+                Field { id: variant; placeholderText: parent.hints[3] }
+                Caption {
+                    Layout.fillWidth: true
+                    wrapMode: Text.WordWrap
+                    text: win.key === "llama" ? "Use a pattern matching all shards. Downloads go to your model folder."
+                        : win.key === "muse" ? "Pull selects the checkpoint for the next default launch."
+                        : "Strata setup will prepare the model without starting a server."
+                }
+                Item { Layout.fillHeight: true }
+                RowLayout {
+                    Action {
+                        text: "Hugging Face"
+                        onClicked: Qt.openUrlExternally("https://huggingface.co/models?search=" +
+                            encodeURIComponent(win.key === "llama" ? "GGUF" : win.key === "strata" ? "Strata" : "Muse Glimmer"))
+                    }
+                    Action {
+                        text: win.key === "llama" ? "Check files" : "Catalog"
+                        onClicked: win.request("discover", {name:download.text.trim()})
+                    }
+                    Item { Layout.fillWidth: true }
+                    Action { text: "Review download"; active: true; onClicked: win.review("pull") }
+                }
+            }
+            ColumnLayout {
+                spacing: 14
+                Copy { text: "Manage backends"; font.pixelSize: 20; font.bold: true }
+                Repeater {
+                    model: win.db ? Object.keys(win.db.names) : []
+                    Rectangle {
+                        id: packageRow
+                        required property string modelData
+                        readonly property bool installed: win.db.installed.includes(modelData)
+                        Layout.fillWidth: true; implicitHeight: 96
+                        color: win.fill; radius: 12
+                        RowLayout {
+                            anchors.fill: parent; anchors.margins: 14
+                            ColumnLayout {
+                                Layout.fillWidth: true
+                                Copy { text: win.db.names[packageRow.modelData]; font.bold: true }
+                                Caption {
+                                    Layout.fillWidth: true; wrapMode: Text.WordWrap
+                                    text: (packageRow.installed ? "Installed" : "Available") + "  ·  " +
+                                        ({llama:"Arch CUDA package · paru",strata:"Source checkout · removal archives files",muse:"CUDA · uv tool · Python 3.12"})[packageRow.modelData]
+                                }
+                            }
+                            Action {
+                                visible: packageRow.modelData === "strata" && packageRow.installed
+                                text: "Setup"; onClicked: win.review("install", packageRow.modelData)
+                            }
+                            Action {
+                                text: packageRow.installed ? "Uninstall" : "Install"
+                                destructive: packageRow.installed; active: !packageRow.installed
+                                onClicked: win.review(packageRow.installed ? "remove" : "install", packageRow.modelData)
+                            }
+                        }
+                    }
+                }
+                Caption { text: "Review each command before running it. Refresh after setup." }
+                Item { Layout.fillHeight: true }
+            }
+        }
+        Caption {
+            Layout.fillWidth: true
+            Layout.preferredHeight: 34
+            maximumLineCount: 2; wrapMode: Text.Wrap
+            text: job.running ? "Working…" : win.message || "Save keeps your edits. Start or restart applies them together."
+            color: win.failed && win.message ? win.danger : win.soft
+        }
+    }
+
+    component Sheet: Popup {
+        parent: win
+        anchors.centerIn: parent
+        width: parent.width - 48
+        height: 340
+        padding: 20
+        modal: true; focus: true
+        Overlay.modal: Rectangle { color: Qt.rgba(win.scrim.r, win.scrim.g, win.scrim.b, 0.6) }
+        background: Rectangle { color: win.fill; border.color: win.line; radius: 16 }
+    }
+    Sheet {
+        id: picker
+        ColumnLayout {
+            anchors.fill: parent
+            spacing: 12
+            Copy { text: "Local models"; font.bold: true; font.pixelSize: 20 }
+            ListView {
+                id: files
+                Layout.fillWidth: true; Layout.fillHeight: true
+                clip: true; spacing: 6
+                model: win.db ? win.db.models[win.key] : []
+                ScrollBar.vertical: ScrollBar {}
+                Caption { visible: !files.count; text: "No files found. Use Get models or enter a full path." }
+                delegate: Button {
+                    id: file
+                    required property string modelData
+                    width: files.width - 12
+                    padding: 10
+                    contentItem: ColumnLayout {
+                        Copy {
+                            text: file.modelData.split("/").pop()
+                            Layout.fillWidth: true; elide: Text.ElideMiddle
+                            font.weight: Font.DemiBold
+                        }
+                        Caption {
+                            text: file.modelData.slice(0, file.modelData.lastIndexOf("/"))
+                            Layout.fillWidth: true; elide: Text.ElideMiddle
+                        }
+                    }
+                    background: Rectangle { color: file.hovered || file.visualFocus ? win.hover : win.fieldFill; radius: 8 }
+                    onClicked: { win.pickModel(modelData); picker.close() }
+                }
+            }
+            Action { text: "Close"; onClicked: picker.close() }
+        }
+    }
+    Sheet {
+        id: confirm
+        ColumnLayout {
+            anchors.fill: parent
+            Copy { text: "Review command"; font.pixelSize: 20; font.bold: true }
+            ScrollView {
+                Layout.fillHeight: true; Layout.fillWidth: true
+                TextArea {
+                    id: preview
+                    readOnly: true; selectByMouse: true; color: win.accent
+                    selectionColor: win.accent; selectedTextColor: win.accentInk
+                    font.family: "monospace"; wrapMode: TextEdit.WrapAnywhere
+                    background: Rectangle { color: win.fieldFill; radius: 8 }
+                }
+            }
+            RowLayout {
+                Action { text: "Cancel"; onClicked: confirm.close() }
+                Item { Layout.fillWidth: true }
+                Action { text: "Run in terminal"; active: true; onClicked: { confirm.close(); win.request("run", win.pending, win.targetKey) } }
+            }
+        }
+    }
+    Sheet {
+        id: choices
+        height: 470
+        ColumnLayout {
+            anchors.fill: parent
+            Copy { text: "Model options"; font.bold: true; font.pixelSize: 20 }
+            Caption { Layout.fillWidth: true; wrapMode: Text.Wrap; text: win.suggestions.note }
+            ListView {
+                id: options
+                Layout.fillWidth: true; Layout.fillHeight: true; clip: true; spacing: 5
+                model: win.suggestions.rows
+                ScrollBar.vertical: ScrollBar {}
+                Caption { visible: !options.count; text: "No compatible files found." }
+                delegate: Button {
+                    id: option
+                    required property var modelData
+                    width: options.width - 12; padding: 10
+                    contentItem: ColumnLayout {
+                        Copy { text: option.modelData.title; Layout.fillWidth: true; elide: Text.ElideMiddle }
+                        Caption { text: option.modelData.detail; color: win.accent; Layout.fillWidth: true; wrapMode: Text.Wrap }
+                    }
+                    background: Rectangle { color: option.hovered || option.visualFocus ? win.hover : win.fieldFill; radius: 8 }
+                    onClicked: {
+                        download.text = modelData.name
+                        variant.text = modelData.variant
+                        choices.close()
+                    }
+                }
+            }
+            Action { text: "Close"; onClicked: choices.close() }
+        }
+    }
+}

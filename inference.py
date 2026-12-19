@@ -1,0 +1,515 @@
+#!/usr/bin/env python3
+"""Shared local inference profiles, command recipes and desktop entry points."""
+import fcntl
+import json
+import os
+from pathlib import Path
+import re
+import shlex
+import shutil
+import socket
+import subprocess
+import sys
+import tempfile
+
+HERE = Path(__file__).resolve().parent
+HOME = Path.home()
+CONFIG = Path(os.getenv('XDG_CONFIG_HOME') or HOME / '.config') / 'inference-panel/settings.json'
+SOURCE = Path(os.getenv('STRATA_SOURCE') or HOME / 'dev/Strata').expanduser().absolute()
+MODELS = Path(os.getenv('INFERENCE_MODELS') or HOME / 'Models').expanduser().absolute()
+CACHE = Path(os.getenv('XDG_CACHE_HOME') or HOME / '.cache')
+HUB = Path(os.getenv('HF_HUB_CACHE') or Path(os.getenv('HF_HOME') or CACHE / 'huggingface') / 'hub')
+NAMES = {'llama': 'llama.cpp', 'strata': 'Strata', 'muse': 'Muse'}
+DEFAULTS = {
+    'llama': dict(model='', port='8081', context='8192', layers='auto', cache='f16', kv='on'),
+    'strata': dict(model='', port='8080', parallel='1', queue='8', context='', resident='', reserve=''),
+    'muse': dict(model='', port='8000', context='', concurrency='4', prefixes='8', dflash='auto', vision=''),
+}
+LABELS = dict(model='Model', port='Port', context='Context tokens', layers='GPU layers',
+              parallel='Parallel slots', queue='Queue limit', dflash='DFlash', vision='Vision file', cache='KV precision', kv='KV on GPU',
+              concurrency='Sessions', prefixes='Prefix cache slots', resident='KV in VRAM · tokens', reserve='VRAM reserve · MiB')
+PULL = {'llama': ['Hugging Face repository', 'org/model-GGUF', 'File pattern', '*Q4_K_M*.gguf'],
+        'strata': ['Model family', 'qwen', 'Size', 'Q2_0'],
+        'muse': ['Checkpoint', 'glimmer_1_5', 'Variant (optional)', 'cuda-int4-text']}
+STRATA_FLAGS = {'context': ('--max-context', '--context', '--ctx'),
+                'resident': ('--kv-resident',), 'reserve': ('--vram-reserve-mib',)}
+
+
+def strata_values(path):
+    cfg = json.loads(Path(path).read_text(encoding='utf-8-sig'))
+    return strata_defaults(cfg)
+
+
+def strata_defaults(cfg):
+    if not isinstance(cfg, dict) or not isinstance(cfg.get('args'), list) or not isinstance(cfg.get('user_args', []), list):
+        raise ValueError('Expected a Strata run configuration')
+    values = dict.fromkeys(STRATA_FLAGS, '')
+    for args in [cfg.get('args', []), cfg.get('user_args', [])]:
+        for i, flag in enumerate(args[:-1]):
+            for field, flags in STRATA_FLAGS.items():
+                if flag in flags:
+                    values[field] = str(args[i+1])
+    return values
+
+
+def validate_memory(p, effective):
+    effective.update({k: p[k] for k in STRATA_FLAGS if p[k]})
+    if effective['context'] and int(effective['resident'] or 0) > int(effective['context']):
+        raise ValueError('Resident KV tokens cannot exceed the context length')
+
+
+def strata_config(p):
+    path = Path(local(p['model'], ['.json']))
+    cfg = json.loads(path.read_text(encoding='utf-8-sig'))
+    validate_memory(p, strata_defaults(cfg))
+    args = cfg['args']
+    if not any(p[k] for k in STRATA_FLAGS):
+        return str(path)
+    for key, flags in STRATA_FLAGS.items():
+        if not p[key]:
+            continue
+        for group in (args, cfg.get('user_args', [])):
+            flag = next((f for f in flags if f in group), flags[0])
+            if flag in group:
+                index = group.index(flag)
+                if key == 'resident' and int(p[key]) == 0:
+                    del group[index:index+2]
+                else:
+                    group[index+1:index+2] = [p[key]]
+            elif group is args and not (key == 'resident' and int(p[key]) == 0):
+                group.extend([flag, p[key]])
+    # The original, including setup's args_written baseline, stays untouched.
+    CONFIG.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    target = CONFIG.parent / 'strata-launch.json'
+    with tempfile.NamedTemporaryFile(dir=CONFIG.parent, mode='w', delete=False) as out:
+        json.dump(cfg, out, indent=2)
+    os.replace(out.name, target)
+    return str(target)
+
+
+def memory():
+    ram = next((int(line.split()[1])/2**20 for line in Path('/proc/meminfo').read_text().splitlines()
+                if line.startswith('MemAvailable:')), 0)
+    try:
+        result = subprocess.run(['nvidia-smi', '--query-gpu=memory.free', '--format=csv,noheader,nounits'],
+                                capture_output=True, text=True, timeout=3, check=True)
+        gpu = max(int(x)/1024 for x in result.stdout.splitlines())
+    except (ValueError, OSError, subprocess.SubprocessError):
+        gpu = 0
+    return ram, gpu
+
+
+def gguf_options(files, ram, gpu):
+    sizes = {f['path']: f['size'] for f in files if f.get('size') and f['path'].endswith('.gguf')
+             and 'mmproj' not in f['path'].lower() and not re.search(r'[?*\[]', f['path'])}
+    result = []
+    for name, size in sizes.items():
+        match = re.search(r'-(\d{5})-of-(\d{5})\.gguf$', name)
+        if match:
+            index, count = match.groups()
+            if index != '00001' or int(count) > len(sizes):
+                continue
+            prefix = name[:match.start()]
+            shards = [f'{prefix}-{i:05}-of-{count}.gguf' for i in range(1, int(count)+1)]
+            if not all(s in sizes for s in shards):
+                continue
+            size = sum(sizes[s] for s in shards)
+            name = f'{prefix}-*-of-{count}.gguf'
+        gib = size / 2**30
+        fit = ('GPU candidate' if gib <= gpu * .8 else 'RAM candidate' if gib <= ram * .8
+               else 'Partial offload possible' if gib <= (ram+gpu)*.8 else 'Low free memory')
+        result.append(dict(variant=name, detail=f'{gib:.1f} GiB · {fit}', size=gib))
+    return sorted(result, key=lambda r: r['size'])
+
+
+def discover(key, name):
+    if key == 'llama':
+        if len(name.split('/')) != 2:
+            raise ValueError('Enter a Hugging Face owner/repository first')
+        for part in name.split('/'):
+            token(part)
+        result = subprocess.run(['hf', 'models', 'ls', name, '-R', '--json'],
+                                capture_output=True, timeout=45, text=True)
+        if result.returncode:
+            raise ValueError(result.stderr.strip()[-300:] or 'Could not query Hugging Face')
+        ram, gpu = memory()
+        vram = f'{gpu:.1f} GiB free VRAM' if gpu else 'VRAM unknown'
+        rows = gguf_options(json.loads(result.stdout), ram, gpu)
+        return dict(note=f'{ram:.1f} GiB available RAM · {vram}. Estimates exclude KV cache and runtime overhead.',
+                    rows=[dict(r, name=name, title=r['variant']) for r in rows])
+    if key == 'muse':
+        result = subprocess.run([binary(key), 'pull', '--list'], text=True, timeout=20, capture_output=True)
+        if result.returncode:
+            raise ValueError(result.stderr.strip() or 'Muse catalog unavailable')
+        rows = []
+        family = ''
+        for line in result.stdout.splitlines():
+            if re.match(r'^  [\w.-]+ \(aliases:', line):
+                family = line.split()[0]
+            elif family and line.startswith('    ') and line.strip() and '[needs ' not in line:
+                variant = line.split()[0]
+                rows.append(dict(name=family, variant=variant, title=variant, detail=family + '  ' + line.strip()[len(variant):]))
+        return dict(note='Muse variants for this platform. Leave variant empty for automatic selection.', rows=rows)
+    root = SOURCE / 'terminal'
+    sys.path[:0] = [str(root), str(root/'tools')]
+    try:
+        import strata_mcp
+        data = strata_mcp.Tools(strata_mcp.Strata(root)).strata_models()
+    except Exception as exc:
+        raise ValueError(f'Strata catalog unavailable: {exc}') from exc
+    rows = []
+    for family in data['families']:
+        for size in family['sizes']:
+            if size.get('offered') is False:
+                continue
+            detail = size.get('on_this_pc') or 'Fit unknown'
+            if size.get('download_gb'):
+                detail += f" · {size['download_gb']:.1f} GB download"
+            rows.append(dict(title=f"{family['title']} · {size['model']}", name=family['family'],
+                             variant=size['model'], detail=detail))
+    return dict(note=data['summary'], rows=rows)
+
+
+def models(key):
+    if key == 'strata':
+        files = (SOURCE / 'terminal').glob('strata-*.json')
+        return sorted(str(p) for p in files if 'shared-settings' not in p.name)
+    roots = [MODELS, CACHE / 'llama.cpp', HUB]
+    found = set()
+    for root in roots:
+        for ext in (['gguf'] if key == 'llama' else ['pte', 'ptn']):
+            for path in root.rglob('*.' + ext):
+                if 'mmproj' in path.name.lower() or not path.is_file():
+                    continue
+                split = re.search(r'-(\d{5})-of-(\d{5})\.gguf$', path.name)
+                if split:
+                    index, count = split.groups()
+                    if index != '00001' or not all(
+                        path.with_name(f'{path.name[:split.start()]}-{i:05}-of-{count}.gguf').is_file()
+                        for i in range(2, int(count) + 1)
+                    ):
+                        continue
+                found.add(str(path))
+    return sorted(found)
+
+
+def settings():
+    return json.loads(CONFIG.read_text()) if CONFIG.exists() else {}
+
+
+def profile(key, changes=None):
+    values = DEFAULTS[key] | settings().get(key, {}) | (changes or {})
+    if values.keys() != DEFAULTS[key].keys():
+        raise ValueError('Unknown profile field')
+    for field, value in values.items():
+        if not isinstance(value, str) or '\x00' in value or '\n' in value:
+            raise ValueError('Invalid field value')
+        if key == 'strata' and field in STRATA_FLAGS and not value:
+            continue
+        if key == 'muse' and ((field == 'context' and not value) or (field == 'dflash' and value == 'auto')):
+            continue
+        if field == 'cache':
+            if value not in ('f16', 'q8_0', 'q4_0'):
+                raise ValueError('Use f16, q8_0 or q4_0 for KV precision')
+        elif field in ('dflash', 'kv'):
+            if value not in ('on', 'off'):
+                raise ValueError(f'{LABELS[field]} must be on or off')
+        elif field not in ('model', 'vision') and not (field == 'layers' and value == 'auto'):
+            low = 0 if field in ('layers', 'resident', 'reserve', 'prefixes') or (field == 'context' and key == 'llama') else 1
+            high = {'port': 65535, 'queue': 4096, 'parallel': 1024}.get(field, 2147483647)
+            if not value.isdecimal() or not low <= int(value) <= high:
+                raise ValueError(f'{LABELS[field]} must be between {low} and {high}')
+    return values
+
+
+def save(key, changes):
+    CONFIG.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with (CONFIG.parent / '.lock').open('a') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        values = profile(key, changes)
+        if key == 'strata' and values['model']:
+            validate_memory(values, strata_values(local(values['model'], ['.json'])))
+        data = settings() | {key: values, 'selected': key}
+        with tempfile.NamedTemporaryFile(dir=CONFIG.parent, mode='w', delete=False) as out:
+            json.dump(data, out, indent=2)
+        os.replace(out.name, CONFIG)
+
+
+def binary(key):
+    if key == 'strata':
+        return str(SOURCE / 'terminal/serve/server.py')
+    name = 'llama-server' if key == 'llama' else 'muse-inference'
+    # Desktop shells may start before the interactive shell adds uv's bin directory.
+    return shutil.which(name) or shutil.which(name, path=str(HOME / '.local/bin')) or name
+
+
+def local(value, extensions):
+    path = Path(value).expanduser()
+    if not path.is_absolute() or path.suffix.lower() not in extensions or not path.is_file():
+        raise ValueError('Choose an existing ' + ' or '.join(extensions) + ' file')
+    return str(path)
+
+
+def launch(key, p):
+    model = p['model']
+    exe = binary(key)
+    if key == 'muse':
+        args = [exe, 'serve', '--host', '127.0.0.1', '--port', p['port'],
+                '--concurrency', p['concurrency'], '--prefix-cache-entries', p['prefixes']]
+        if p['context']:
+            args.extend(['--context', p['context']])
+        if model:
+            args += ['--model', local(model, ['.pte', '.ptn'])]
+        if p['vision']:
+            args += ['--native-vision-ptn', local(p['vision'], ['.ptn'])]
+        if p['dflash'] != 'auto':
+            args.append('--dflash' if p['dflash'] == 'on' else '--no-dflash')
+        return args
+    bind = ['--host', '127.0.0.1', '--port', p['port']]
+    if key == 'llama':
+        return [exe, '-m', local(model, ['.gguf']), '--ctx-size', p['context'],
+                '--gpu-layers', p['layers'], '--cache-type-k', p['cache'], '--cache-type-v', p['cache'],
+                '--kv-offload' if p['kv'] == 'on' else '--no-kv-offload', *bind]
+    python = SOURCE / 'terminal/.venv/bin/python'
+    return [str(python) if python.exists() else sys.executable, exe, '--engine', 'strata',
+            '--config', strata_config(p), '--parallel', p['parallel'],
+            '--max-queue', p['queue'], *bind]
+
+
+def unit(key):
+    return f'inference-panel-{key}.service'
+
+
+def token(value):
+    if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]*', value):
+        raise ValueError('Enter a name using letters, numbers, dots, underscores or dashes')
+    return value
+
+
+def recipe(key, action, name='', variant=''):
+    if action == 'logs':
+        return ['journalctl', '--user', '-u', unit(key), '-n', '100', '-f']
+    if action == 'pull':
+        if key == 'llama':
+            parts = name.split('/')
+            if len(parts) != 2 or not variant or variant.startswith('-') or '..' in variant.split('/'):
+                raise ValueError('Enter org/repository and a file pattern')
+            dest = MODELS.joinpath(*(token(part) for part in parts))
+            return ['hf', 'download', name, '--include', variant, '--local-dir', str(dest)]
+        if key == 'strata':
+            return [str(SOURCE / 'setup.sh'), '--family', token(name), '--model', token(variant), '--no-start']
+        return [binary(key), 'pull', token(name)] + (['--variant', token(variant)] if variant else [])
+    if action == 'install':
+        if key == 'llama':
+            return ['paru', '-S', 'llama.cpp-cuda-git']
+        if key == 'muse':
+            return ['uv', 'tool', 'install', '--python', '3.12', 'muse-inference']
+        if (SOURCE / 'setup.sh').is_file():
+            return [str(SOURCE / 'setup.sh'), '--no-start']
+        return ['git', 'clone', 'https://github.com/Niko1221/Strata.git', str(SOURCE)]
+    if action == 'remove':
+        if key == 'llama':
+            result = subprocess.run(['pacman', '-Qoq', binary(key)], capture_output=True, text=True)
+            pkg = result.stdout.strip()
+            if not re.fullmatch(r'llama[.-]cpp[\w.-]*', pkg):
+                raise ValueError('No owning llama.cpp package found')
+            return ['sudo', 'pacman', '-R', pkg]
+        if key == 'muse':
+            return ['uv', 'tool', 'uninstall', 'muse-inference']
+        if not (SOURCE / 'terminal/strata.py').is_file() or SOURCE.is_symlink() or SOURCE in (HOME, Path('/')):
+            raise ValueError('No removable Strata checkout found')
+        archive = SOURCE.with_name(SOURCE.name + '.disabled')
+        if archive.exists():
+            raise ValueError(f'Archive already exists at {archive}')
+        return ['mv', '-T', '--no-clobber', '--', str(SOURCE), str(archive)]
+    raise ValueError('Unknown action')
+
+
+def service(key):
+    result = subprocess.run(['systemctl', '--user', 'show', unit(key),
+                             '-p', 'ActiveState', '-p', 'Description'],
+                            text=True, capture_output=True, timeout=4)
+    info = dict(line.split('=', 1) for line in result.stdout.splitlines() if '=' in line)
+    match = re.fullmatch(r'Inference panel port (\d+)', info.get('Description', ''))
+    state = info.get('ActiveState', 'unavailable')
+    if state != 'inactive' and not match and state != 'unavailable':
+        return 'foreign', None
+    return state, int(match[1]) if match else None
+
+
+def listening(port):
+    with socket.socket() as s:
+        s.settimeout(0.15)
+        return s.connect_ex(('127.0.0.1', port)) == 0
+
+
+def status(key):
+    state, current = service(key)
+    port = current or int(profile(key).get('port', 8000))
+    busy = state != 'unavailable' and listening(port)
+    owned = state in ('active', 'activating', 'deactivating')
+    label = {'unavailable': 'No user bus', 'foreign': 'Unit busy', 'failed': 'Failed',
+             'deactivating': 'Stopping'}.get(state)
+    if not label:
+        label = ('Listening' if busy else 'Starting') if owned else ('Port busy' if busy else 'Stopped')
+    return dict(state=label, port=port, owned=owned, installed=Path(binary(key)).is_file())
+
+
+def checked(args):
+    result = subprocess.run(args, capture_output=True, text=True, timeout=120)
+    if result.returncode:
+        raise ValueError(result.stderr.strip() or 'Command failed')
+
+
+def control(key, action, changes):
+    state, current = service(key)
+    if state in ('unavailable', 'foreign'):
+        raise ValueError('Check your systemd user session and unit name')
+    owned = state in ('active', 'activating', 'deactivating')
+    if action in ('stop', 'restart') and not owned:
+        raise ValueError('No panel-managed server to stop')
+    if action == 'start' and owned:
+        raise ValueError('Already running. Use Restart to apply changes.')
+    if action != 'stop':
+        p = profile(key, changes)
+        args = launch(key, p)
+        if not Path(binary(key)).is_file():
+            raise ValueError('Install the backend first')
+        port = int(p.get('port', 8000))
+        if (not owned or port != current) and listening(port):
+            raise ValueError(f'Port {port} is in use')
+    if owned:
+        checked(['systemctl', '--user', 'stop', unit(key)])
+    if action == 'stop':
+        return 'Server stopped'
+    cwd = SOURCE / 'terminal' if key == 'strata' else HOME
+    checked(['systemd-run', '--user', '--collect', '--unit', unit(key),
+             '--description', f'Inference panel port {port}', '--property=Type=exec',
+             '--expand-environment=no', '--working-directory', str(cwd), '--', *args])
+    save(key, p)
+    return 'Launch submitted · check Logs if the server exits'
+
+
+def snapshot():
+    return {k: status(k) for k in NAMES}
+
+
+def catalog():
+    installed = [k for k in NAMES if Path(binary(k)).is_file()]
+    selected = settings().get('selected', 'strata')
+    if selected not in installed:
+        selected = next(iter(installed), 'llama')
+    files = {k: models(k) for k in installed}
+    defaults = {}
+    for path in files.get('strata', []):
+        try:
+            defaults[path] = strata_values(path)
+        except (OSError, ValueError, TypeError, AttributeError):
+            continue
+    return dict(selected=selected, installed=installed, names=NAMES, labels=LABELS,
+                profiles={k: profile(k) for k in NAMES}, pull=PULL,
+                models=files, defaults=defaults)
+
+
+def terminal(args):
+    prefix = shlex.split(os.getenv('INFERENCE_TERMINAL', 'kitty --hold'))
+    subprocess.Popen([*prefix, *args], start_new_session=True, stdout=subprocess.DEVNULL,
+                     stderr=subprocess.DEVNULL)
+
+
+def dispatch(action, key, data):
+    if key not in NAMES:
+        raise ValueError('Unknown backend')
+    if action == 'discover':
+        return discover(key, data.get('name', ''))
+    if action == 'catalog':
+        return catalog()
+    if action == 'status':
+        return snapshot()
+    if action == 'save':
+        save(key, data)
+        return 'Saved · applies on next start'
+    if action in ('start', 'stop', 'restart'):
+        return control(key, action, data)
+    if action == 'logs':
+        terminal(recipe(key, 'logs'))
+        return 'Opened journal'
+    if action in ('preview', 'run'):
+        kind = data['kind']
+        args = recipe(key, kind, data.get('name', ''), data.get('variant', ''))
+        if kind == 'remove' and status(key)['owned']:
+            raise ValueError('Stop this server before uninstalling')
+        command = shlex.join(args)
+        if action == 'preview':
+            return command
+        if command != data['confirmed']:
+            raise ValueError('Command changed. Review again.')
+        terminal(args)
+        return 'Opened terminal · refresh when finished'
+    raise ValueError('Unknown action')
+
+
+def panel():
+    if subprocess.run(['qs', 'ipc', 'call', 'inference', 'toggle'], capture_output=True).returncode == 0:
+        return
+    path = str(HERE / 'panel')
+    result = subprocess.run(['qs', 'ipc', '-p', path, 'call', 'inference', 'toggle'],
+                            capture_output=True)
+    if result.returncode:
+        checked(['qs', '-d', '-n', '-p', path])
+
+
+def tray():
+    import tray_core
+    import pystray
+    from threading import Event
+    from pystray import Menu, MenuItem
+
+    stopped = Event()
+
+    def quit_tray(icon):
+        stopped.set()
+        icon.stop()
+
+    def open_view(view):
+        return lambda: subprocess.Popen([sys.executable, __file__, view])
+
+    def poll(icon):
+        icon.visible = True
+        previous = None
+        while not stopped.is_set():
+            try:
+                states = snapshot()
+            except (ValueError, OSError, subprocess.SubprocessError) as exc:
+                icon.title = str(exc)
+                previous = None
+                stopped.wait(4)
+                continue
+            if states == previous:
+                stopped.wait(4)
+                continue
+            previous = states
+            icon.title = ' · '.join(f"{NAMES[k]}: {s['state']}" for k, s in states.items() if s['installed'])
+            icon.icon = tray_core.ICONS['loaded' if any(s['owned'] for s in states.values()) else 'offline']
+            icon.menu = Menu(MenuItem('AI control panel', open_view('panel'), default=True),
+                             Menu.SEPARATOR,
+                             *(MenuItem(f"{NAMES[k]} · {s['state']}  :{s['port']}", None, enabled=False)
+                               for k, s in states.items() if s['installed']),
+                             Menu.SEPARATOR, MenuItem('Quit tray', quit_tray))
+            stopped.wait(4)
+
+    pystray.Icon('inference-panel', tray_core.ICONS['offline'], 'AI control panel').run(setup=poll)
+
+
+if __name__ == '__main__':
+    os.environ['PATH'] = os.environ.get('PATH', os.defpath) + os.pathsep + str(HOME / '.local/bin')
+    action, key, data = (sys.argv[1:] + [''] * 3)[:3]
+    try:
+        if action in ('panel', 'tray'):
+            {'panel': panel, 'tray': tray}[action]()
+        else:
+            result = dispatch(action or 'status', key or 'strata', json.loads(data or '{}'))
+            print(json.dumps(dict(result=result)))
+    except (ValueError, KeyError, TypeError, OSError, subprocess.SubprocessError) as exc:
+        print(json.dumps(dict(error=str(exc))))
+        sys.exit(1)

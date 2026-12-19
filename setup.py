@@ -8,7 +8,7 @@ registers - or removes - an autostart entry. Re-runnable: it shows the
 current choices and asks what to change; Enter keeps each one.
 
 Choices:
-    backend     llama | strata          which server the tray watches
+    backend     unified | llama | strata    all backends or one server
     autostart   xdg | systemd | none    how the tray starts at login
     start       yes | no                tray.py starts the server if it is
                                         not running (otherwise tray-only)
@@ -25,7 +25,7 @@ Autostart notes:
     none     removes both entries.
 
 Non-interactive (no prompts):
-    ./setup.py --backend strata --autostart xdg --start
+    ./setup.py --backend strata --autostart xdg --start yes
 
 Standard library only - no virtualenv, no dependencies.
 """
@@ -43,10 +43,11 @@ TRAY = HERE / "tray.py"
 DESKTOP = Path.home() / ".config" / "autostart" / "llama-tray.desktop"
 UNIT = Path.home() / ".config" / "systemd" / "user" / "llama-tray.service"
 
-BACKENDS = ("llama", "strata")
+BACKENDS = ("unified", "llama", "strata")
 AUTOSTARTS = ("xdg", "systemd", "none")
 
 TITLES = {
+    "unified": ("Local inference", "QuickShell controls for local inference"),
     "llama": ("llama.cpp Router Tray",
               "System tray icon and local llama.cpp router (loopback, port 8080)"),
     "strata": ("Strata Tray",
@@ -176,13 +177,14 @@ def main():
         print(f"current: backend={conf.get('backend', 'llama')}, "
               f"autostart={current_autostart()}, "
               f"start_server={conf.get('start_server')}")
-        backend = args.backend or ask("Backend", BACKENDS, conf.get("backend", "llama"))
+        backend = args.backend or ask("Backend", BACKENDS, conf.get("backend", "unified"))
         autostart = args.autostart or ask("Autostart", AUTOSTARTS, current_autostart())
         # With nothing recorded yet, llama keeps the old behaviour: the
         # autostart entry used to run llama-start.sh, which started the router.
         recorded = conf.get("start_server")
         current = recorded if recorded is not None else (backend == "llama")
-        start = args.start or ask("Start the server by default", ("yes", "no"),
+        prompt = "Start the last saved panel profile" if backend == "unified" else "Start the server by default"
+        start = args.start or ask(prompt, ("yes", "no"),
                                   "yes" if current else "no")
         start_server = start == "yes"
     else:

@@ -1,4 +1,114 @@
-# llama-tray
+# AI Control Panel for Linux
+
+Open the same QuickShell panel from your top bar, keyboard, application launcher
+or system tray. Choose a local backend, select a model and adjust its settings
+before starting it. Only detected backends appear on the Server and Get models
+tabs. **Backends** lists every supported installation.
+
+```sh
+./inference.py panel           # toggle the embedded panel or standalone overlay
+./tray.py --backend unified    # optional system tray front end
+./inference.py status          # JSON, no display needed
+```
+
+The controller needs Python 3.9+ and a systemd user session. Install QuickShell
+(`qs`) for the graphical panel. Only the tray needs the Python and AppIndicator
+dependencies described below. Commands open in `kitty --hold` by default. Set
+`INFERENCE_TERMINAL` to another terminal prefix, e.g. `foot --hold`.
+
+## ML4W, Hyprland and QuickShell
+
+This checkout includes an integration for the ML4W statusbar with CalendarPanel,
+StrataApp and Lua keybindings. Run `python3 integrate_ml4w.py` to preview the
+files it would change. Run `python3 integrate_ml4w.py --apply` to install or
+refresh the two QML components after updates. The installer checks the bar
+layout before writing. First-time backups of existing files are under
+`~/.local/state/inference-panel/ml4w-backup/`.
+
+- Click **AI** on the bar or press **Super+I**. The panel opens inside the
+  bar's layer surface. Escape, an outside click or the same shortcut closes it.
+- Search for **AI Control Panel** in a desktop application launcher such as
+  Rofi's drun mode. The entry opens the same panel. No Rofi scripts are needed.
+- Use `qs ipc call inference toggle`, `open`, `hide` or `isOpen` from scripts.
+  The bar keeps its existing Strata dashboard and calendar.
+- On another shell, bind `/absolute/path/to/inference.py panel` to a key or
+  button. Without the embedded IPC target it starts a top overlay using
+  `panel/shell.qml`. To embed the reusable `panel/AiPanel.qml` in a custom
+  QuickShell bar, supply the absolute controller path via `script`, handle
+  `dismissed()`, and include the visible card in the bar's input mask.
+
+The embedded panel uses the same live `Theme` as the bar. Changing the wallpaper
+or switching between light and dark updates the open panel automatically.
+The standalone overlay watches `~/.config/ml4w/colors/colors.json` and uses
+the Qt system palette when no ML4W colors are available.
+
+To undo the ML4W integration, restore the original StatusbarWindow.qml and
+custom.lua from the backup (merge any newer edits first). Remove the added
+AiPanel.qml and AiButton.qml from StatusbarApp and ai-control-panel.desktop
+from ~/.local/share/applications. The installer embeds the checkout path.
+
+## Configure a model
+
+1. Pick an installed engine. **Browse** lists local files. You can also paste
+   an absolute path. Changing backends keeps drafts during this shell session.
+2. Edit all the fields you want. **Save** persists a profile without touching
+   the service. **Start model** or **Apply & restart** submits the fields
+   together and saves them. A running service stops and starts once.
+3. **Logs** follows the journal. **Listening** means the port accepts TCP
+   connections. Check the journal for model readiness. **Port busy** indicates
+   another listener. Stop it separately or change ports.
+
+| Backend | Default port | Controls |
+| --- | --- | --- |
+| llama.cpp | 8081 | GGUF file, context length, GPU layers, KV precision and GPU cache offload |
+| Strata | 8080 | Trusted run config, context, KV tokens resident in VRAM, VRAM reserve in MiB, parallel slots and queue limit |
+| Muse | 8000 | Selected checkpoint or local .pte/.ptn, context, sessions, prefix cache, DFlash and optional ROCm vision file |
+
+Selecting a Strata config resets the three memory overrides. Gray values show
+the file's defaults. Leave a field blank to inherit it. Resident KV of zero
+removes the paging flag. Strata overrides go into a private launch copy beside
+the panel settings. The original setup JSON stays unchanged. Choose context
+lengths and cache modes supported by the selected engine and model.
+
+The panel binds servers to loopback. It controls only recognized
+`inference-panel-{llama,strata,muse}.service` user units. Closing the UI leaves
+them running. Profiles live in `~/.config/inference-panel/settings.json`
+(or under `$XDG_CONFIG_HOME`).
+
+## Installing engines and models
+
+The built-in setup recipes target Arch/CachyOS with NVIDIA CUDA. Review a
+command before choosing **Run in terminal**. Click **Refresh** after it
+finishes. The panel never downloads weights just to check fit.
+
+- **llama.cpp** uses `paru -S llama.cpp-cuda-git`. Removal checks the package
+  owning `llama-server` with pacman. Under Get models, use **Hugging Face**
+  to find a GGUF repository. Enter `owner/repository` and click **Check files**
+  to query `hf models ls`, group shards and fill the file pattern. Estimates
+  compare weight sizes with 80% of available RAM and the most free VRAM on
+  one NVIDIA GPU. They exclude context, runtime overhead and architecture
+  checks. Existing services reduce the reported free memory. Downloads go
+  under `~/Models` (override with `INFERENCE_MODELS`). Browse also scans the
+  llama.cpp and Hugging Face caches.
+- **[Strata](https://github.com/Niko1221/Strata)** uses `~/dev/Strata`
+  (override with `STRATA_SOURCE`). Install clones it. Refresh and run Setup
+  for dependencies. **Catalog** reads Strata's own hardware recommendations
+  and fills family and size. Uninstall moves the checkout beside itself with
+  a `.disabled` suffix. Rename it back to restore it.
+- **[Muse](https://github.com/meta-models/muse-inference)** uses
+  `uv tool install --python 3.12 muse-inference`. Put the uv tool directory
+  on PATH. **Catalog** reads platform variants from `muse-inference pull --list`.
+  Leave variant blank for automatic selection. A pull selects the next default
+  checkpoint. Removal targets the uv tool. For ROCm use the upstream wheels.
+
+To opt into the unified tray at login, run
+`./setup.sh --backend unified --autostart xdg --start no`. Use `--start yes`
+to launch the last saved profile. In unified mode `--stop-server` targets
+that profile. Existing tray.conf selections are respected.
+
+Run `python3 -m unittest` for the offline tests.
+
+## Original single-backend tray
 
 A system tray icon for a locally running model server, with a menu to load and
 unload models and to start, restart or stop the server. Two backends:
