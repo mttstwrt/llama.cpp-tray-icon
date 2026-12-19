@@ -67,8 +67,8 @@ Open **Chat** in the sidebar.
    connections. Check the journal for model readiness. **Port busy** indicates
    another listener. Stop it separately or change ports.
 4. Once the server is listening, the open-in-browser button opens llama.cpp or
-   Strata's web UI. Muse has no built-in chat page. **Get models** opens the
-   download sheet described under *Installing engines and models*.
+   Strata's web UI. Muse has no built-in chat page. **Add model** opens the
+   sheet described under *Adding a model*.
 5. The code button (**Set up OpenCode**) adds the running model to OpenCode v2 for any of the
    three backends. It reads the live port, model ID and context length. If
    the model is still loading, retry when ready. Restart OpenCode and use
@@ -251,6 +251,42 @@ installations require manual checks. Stop the server, choose **Update**,
 review the command and choose **Run in terminal**. Refresh once it finishes.
 No update is installed automatically.
 
+## Adding a model
+
+**Add model** on the Chat page takes what Hugging Face lets you copy: a model
+ID such as `meta-models/Muse-Glimmer-1.5-30B`, a link, or `org/repo:Q4_K_M`
+for one quantization. A plain name searches Hugging Face. The panel reads only
+metadata (through the `hf` CLI), never weights.
+
+1. It finds the model's base: a quantized repository leads to the model it was
+   made from, and a fine-tune is noted with its original.
+2. It lists install options by backend, fastest first:
+   - **Strata**, from Strata's own catalog. Builds of the same model family
+     are listed with Strata's recommendation and fit for this PC. A selected
+     build shows its parts (trunk, PLE table, vision, draft layer) and which are
+     already in Strata's data folder; setup downloads only what is missing.
+     **Drafter** and **PLE table** pass `--drafter` and `--ple` to setup; the
+     rest takes Strata's recommended answers (`--yes`). Strata does not list
+     fine-tunes it has not prepared; for those it shows the original's builds.
+   - **Muse**, from `muse-inference pull --list`, for matching checkpoints.
+   - **llama.cpp**, from the most downloaded GGUF repository made from the
+     model (Hugging Face's `base_model:quantized:` link). Each complete
+     quantization shows its size and fit. **Best fit** puts quality first: the
+     largest 4-bit-or-better quant that stays in VRAM, else a Q4_K_M/XL that
+     fits across VRAM and RAM, else the largest of 3 bits or more that fits.
+     A quant Strata also offers says so. Other popular repositories follow;
+     click one to see its files. Strata-format repositories are left to the
+     Strata catalog.
+3. Only popular options show at first: Strata's recommended, installed and
+   first few builds, the quants next to the best fit, and the three most
+   downloaded plain repositories. **Show all** reveals the rest. Uncensored,
+   abliterated and other behavior-changing fine-tunes are tagged **Modified**.
+4. **Review install** shows the exact command, which runs in a terminal after
+   you confirm. **Enter manually** opens the older form for a repository and
+   file pattern, or a Strata family and size.
+
+With an empty box, **Browse Strata's catalog** lists every family.
+
 ## Installing engines and models
 
 The built-in setup recipes target Arch/CachyOS with NVIDIA CUDA. Review a
@@ -258,7 +294,7 @@ command before choosing **Run in terminal**. Click **Refresh** after it
 finishes. The panel never downloads weights just to check fit.
 
 - **llama.cpp** uses `paru -S llama.cpp-cuda-git`. Removal checks the package
-  owning `llama-server` with pacman. In **Get models** (Chat page), use **Hugging Face**
+  owning `llama-server` with pacman. In **Enter manually** (from **Add model**), use **Hugging Face**
   to find a GGUF repository. Enter `owner/repository` and click **Check files**
   to query `hf models ls`, group shards and fill the file pattern. Estimates
   compare weight sizes with 80% of available RAM and the most free VRAM on

@@ -155,7 +155,7 @@ ColumnLayout {
     RowLayout {
         visible: page.ui.hasEngines
         spacing: 6
-        AiAction { text: "Get models"; glyph: "download"; quiet: true; onClicked: page.ui.openPull(page.ui.key) }
+        AiAction { text: "Add model"; glyph: "download"; quiet: true; onClicked: page.ui.openFinder() }
         AiAction { glyph: "receipt_long"; fallback: "≡"; quiet: true; tip: "Logs"; onClicked: page.ui.request("logs") }
         AiAction {
             glyph: "code"; fallback: "</>"; quiet: true

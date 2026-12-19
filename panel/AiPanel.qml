@@ -49,6 +49,8 @@ Rectangle {
     property var pending: null
     property string operation
     property var suggestions: ({rows: [], note: ""})
+    property var found: ({})
+    readonly property bool busy: job.running
     property string targetKey
     property var jobData: ({})
     property var drafts: ({})
@@ -182,6 +184,21 @@ Rectangle {
     }
     function chooseTokens(field) { tokens.choose(field) }
     function openPicker() { picker.open() }
+    function openFinder() {
+        finderSheet.open()
+        finderView.reset()
+    }
+    function closeFinder() { finderSheet.close() }
+    function count(n) {
+        n = n || 0
+        return n >= 1e6 ? (n / 1e6).toFixed(1) + "M" : n >= 1e3 ? Math.round(n / 1e3) + "K" : String(n)
+    }
+    function reviewInstall(row, options) {
+        if (!row) return
+        pending = {kind: "pull", name: row.name, variant: row.variant, folder: "",
+                   ple: row.backend === "strata" ? options.ple : "", drafter: row.backend === "strata" ? options.drafter : ""}
+        request("preview", pending, row.backend)
+    }
     function openPull(target) {
         pull.target = target
         download.text = target === "muse" ? "glimmer_1_5" : ""
@@ -215,11 +232,12 @@ Rectangle {
             refresh()
             delay.restart()
             forceActiveFocus()
-        } else { tokens.close(); picker.close(); confirm.close(); choices.close(); pull.close() }
+        } else { tokens.close(); picker.close(); confirm.close(); choices.close(); pull.close(); finderSheet.close() }
     }
     Shortcut {
         sequence: "Escape"
         enabled: win.visible && !tokens.visible && !confirm.visible && !picker.visible && !choices.visible && !pull.visible
+            && !finderSheet.visible
         onActivated: win.page === "home" ? win.dismissed() : win.go("home")
     }
     Timer { interval: 3500; running: win.visible; repeat: true; onTriggered: win.refresh() }
@@ -263,6 +281,8 @@ Rectangle {
                     win.selectBackend(selected)
                     if (first && win.pages.concat([{id: "backends"}]).some(p => p.id === result.page)) win.page = result.page
                     win.checkUpdates()
+                } else if (win.operation === "resolve") {
+                    win.found = result
                 } else if (win.operation === "discover") {
                     win.suggestions = result
                     if (win.visible) choices.open()
@@ -408,6 +428,12 @@ Rectangle {
     }
     component Title: AiText { font.pixelSize: 20; font.weight: Font.Bold }
 
+    Sheet {
+        id: finderSheet
+        width: Math.min(parent.width - 40, 720)
+        height: Math.min(parent.height - 40, 600)
+        AiModelFinder { id: finderView; anchors.fill: parent; ui: win }
+    }
     Sheet {
         id: pull
         height: 400
@@ -616,7 +642,7 @@ Rectangle {
                 AiAction { text: "Cancel"; quiet: true; onClicked: confirm.close() }
                 AiAction {
                     text: "Run in terminal"; glyph: "play_arrow"; active: true
-                    onClicked: { confirm.close(); pull.close(); win.request("run", win.pending, win.targetKey) }
+                    onClicked: { confirm.close(); pull.close(); finderSheet.close(); win.request("run", win.pending, win.targetKey) }
                 }
             }
         }

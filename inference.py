@@ -16,6 +16,7 @@ import tempfile
 import panel_tools
 import guidance
 import media
+import models as finder
 
 HERE = Path(__file__).resolve().parent
 HOME = Path.home()
@@ -231,11 +232,8 @@ def discover(key, name):
                 variant = line.split()[0]
                 rows.append(dict(name=family, variant=variant, title=variant, detail=family + '  ' + line.strip()[len(variant):]))
         return dict(note='Muse variants for this platform. Leave variant empty for automatic selection.', rows=rows)
-    root = SOURCE / 'terminal'
-    sys.path[:0] = [str(root), str(root/'tools')]
     try:
-        import strata_mcp
-        data = strata_mcp.Tools(strata_mcp.Strata(root)).strata_models()
+        data = strata_catalog()
     except Exception as exc:
         raise ValueError(f'Strata catalog unavailable: {exc}') from exc
     rows = []
@@ -249,6 +247,46 @@ def discover(key, name):
             rows.append(dict(title=f"{family['title']} · {size['model']}", name=family['family'],
                              variant=size['model'], detail=detail))
     return dict(note=data['summary'], rows=rows)
+
+
+def strata_catalog():
+    root = SOURCE / 'terminal'
+    for path in (str(root / 'tools'), str(root)):
+        if path not in sys.path:
+            sys.path.insert(0, path)
+    import strata_mcp
+    return strata_mcp.Tools(strata_mcp.Strata(root)).strata_models()
+
+
+def strata_files():
+    """Names of the model files already in Strata's data folder."""
+    data = Path(os.getenv('STRATA_DATA_DIR') or SOURCE.parent / 'Strata-data') / 'models'
+    names = set()
+    for folder in data.glob('*'):
+        if folder.is_dir():
+            names.update(p.name for p in folder.iterdir() if p.is_file())
+    return frozenset(names)
+
+
+def muse_listing():
+    result = subprocess.run([binary('muse'), 'pull', '--list'], text=True, timeout=20, capture_output=True)
+    if result.returncode:
+        raise ValueError(result.stderr.strip() or 'Muse catalog unavailable')
+    return result.stdout
+
+
+def resolve_models(query):
+    if len(query) > 300:
+        raise ValueError('Model name too long')
+    ram, gpu = memory()
+    present = {k for k in ('strata', 'muse') if Path(binary(k)).is_file()}
+    result = finder.resolve(query, ram, gpu, strata=strata_catalog if 'strata' in present else None,
+                            muse=muse_listing if 'muse' in present else None,
+                            on_disk=strata_files() if 'strata' in present else frozenset())
+    vram = f'{gpu:.1f} GiB free VRAM' if gpu else 'VRAM unknown'
+    result['memory'] = f'{ram:.1f} GiB available RAM · {vram}'
+    result['folder'] = str(MODELS)
+    return result
 
 
 def models(key):
@@ -392,7 +430,11 @@ def media_pull(spec, name, pattern, folder):
     return ['hf', 'download', name, '--include', pattern, '--local-dir', str(media.root(spec) / 'models' / folder)]
 
 
-def recipe(key, action, name='', variant='', folder=''):
+STRATA_PLE = ('q4', 'q8', 'default', 'bf16')
+STRATA_DRAFTERS = ('mtp', 'dflash2', 'off')
+
+
+def recipe(key, action, name='', variant='', folder='', options=None):
     if key not in NAMES and action == 'pull':
         return media_pull(registry()[key], name, variant, folder)
     if key not in NAMES and action != 'logs':
@@ -417,7 +459,18 @@ def recipe(key, action, name='', variant='', folder=''):
             dest = MODELS.joinpath(*(token(part) for part in parts))
             return ['hf', 'download', name, '--include', variant, '--local-dir', str(dest)]
         if key == 'strata':
-            return [str(SOURCE / 'setup.sh'), '--family', token(name), '--model', token(variant), '--no-start']
+            options = options or {}
+            extra = []
+            if options.get('ple'):
+                if options['ple'] not in STRATA_PLE:
+                    raise ValueError('Unknown PLE table')
+                extra += ['--ple', options['ple']]
+            if options.get('drafter'):
+                if options['drafter'] not in STRATA_DRAFTERS:
+                    raise ValueError('Unknown drafter')
+                extra += ['--drafter', options['drafter']]
+            # The panel showed the build and its parts; setup takes its recommended answers for the rest.
+            return [str(SOURCE / 'setup.sh'), '--family', token(name), '--model', token(variant), *extra, '--yes', '--no-start']
         return [binary(key), 'pull', token(name)] + (['--variant', token(variant)] if variant else [])
     if action == 'install':
         if key == 'llama':
@@ -731,6 +784,8 @@ def dispatch(action, key, data):
         return panel_tools.updates(binaries, CACHE / 'inference-panel/updates.json', data.get('force', False))
     if action == 'discover':
         return discover(key, data.get('name', ''))
+    if action == 'resolve':
+        return resolve_models(str(data.get('query', '')))
     if action == 'catalog':
         return catalog()
     if action == 'status':
@@ -749,7 +804,8 @@ def dispatch(action, key, data):
         kind = data['kind']
         if kind == 'update' and status(key)['state'] not in ('Stopped', 'Failed'):
             raise ValueError('Stop the server before updating and check that its port is free.')
-        args = recipe(key, kind, data.get('name', ''), data.get('variant', ''), data.get('folder', ''))
+        args = recipe(key, kind, data.get('name', ''), data.get('variant', ''), data.get('folder', ''),
+                      {k: data[k] for k in ('ple', 'drafter') if data.get(k)})
         if kind == 'remove' and status(key)['owned']:
             raise ValueError('Stop this server before uninstalling')
         command = shlex.join(args)
