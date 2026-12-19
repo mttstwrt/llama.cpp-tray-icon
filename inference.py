@@ -141,6 +141,21 @@ def usage():
     return result
 
 
+def held(key):
+    """RAM (excluding page cache) and VRAM in GiB used by a panel-managed service."""
+    ram = 0.0
+    try:
+        group = subprocess.run(['systemctl', '--user', 'show', unit(key), '-p', 'ControlGroup', '--value'],
+                               capture_output=True, text=True, timeout=3).stdout.strip()
+        if group:
+            base = Path('/sys/fs/cgroup') / group.lstrip('/')
+            stat = dict(line.split() for line in (base / 'memory.stat').read_text().splitlines())
+            ram = max(0, int((base / 'memory.current').read_text()) - int(stat.get('file', 0))) / 2**30
+    except (OSError, ValueError, subprocess.SubprocessError):
+        pass
+    return ram, usage()['services'].get(key, 0.0)
+
+
 def gguf_options(files, ram, gpu):
     sizes = {f['path']: f['size'] for f in files if f.get('size') and f['path'].endswith('.gguf')
              and 'mmproj' not in f['path'].lower() and not re.search(r'[?*\[]', f['path'])}
@@ -702,7 +717,13 @@ def dispatch(action, key, data):
         panel_tools.launch_app('opencode', terminal)
         return message.split('.')[0] + ' · opening OpenCode'
     if action == 'guidance':
-        return guidance.inspect_model(key, data, *memory())
+        ram, gpu = memory()
+        reclaimed = status(key)['owned']
+        if reclaimed:
+            # Plan the restart: the running server's memory becomes free again.
+            held_ram, held_gpu = held(key)
+            ram, gpu = ram + held_ram, gpu + held_gpu if gpu else gpu
+        return guidance.inspect_model(key, data, ram, gpu) | dict(reclaimed=reclaimed)
     if action == 'launch-app':
         return panel_tools.launch_app(data['id'], terminal)
     if action == 'updates':

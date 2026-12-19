@@ -114,20 +114,70 @@ class MemoryTests(unittest.TestCase):
             path.write_bytes(b'GGUF')
             self.assertIsNone(guidance.inspect_model('llama', dict(model=str(path)), 8, 4)['maximum'])
 
-    def test_strata_budget(self):
+    def strata_config(self, root, **extra):
+        import json
+        GIB = 1 << 30
+        trunk, ple, pack = Path(root, 'trunk.gguf'), Path(root, 'ple.gguf'), Path(root, 'pack')
+        pack.mkdir()
+        with trunk.open('wb') as f:
+            f.truncate(3 * GIB)  # sparse: 1 GiB dense + 2 GiB experts
+        with ple.open('wb') as f:
+            f.truncate(4 * GIB)
+        (pack / 'native_experts.txt').write_text(f'# strata native experts v3 (n_expert 256, total {2 * GIB}; offsets)\n')
+        args = ['--pack', str(pack), '--native', str(trunk), '--ple-gguf', str(ple), '--kv', 'int8',
+                '--expert-cache', 'auto', '--max-context', '131072', '--kv-resident', '32768']
+        path = Path(root, 'profile.json')
+        path.write_text(json.dumps(dict(arch='qwen4exp_q4_lite', args=args, **extra)))
+        return str(path)
+
+    def test_strata_tiers(self):
         import guidance
         with tempfile.TemporaryDirectory() as root:
-            path = Path(root, 'profile.json')
-            trunk = Path(root, 'trunk.gguf')
-            trunk.touch()
-            import json
-            path.write_text(json.dumps(dict(arch='qwen4exp_q4_lite', args=['--native', str(trunk), '--kv', 'int8', '--max-context', '8192'])))
-            p = dict(model=str(path), reserve='512', parallel='2')
-            info = guidance.inspect_model('strata', p, 32, 6)
+            p = dict(model=self.strata_config(root), parallel='2', reserve='', context='', resident='')
+            info = guidance.inspect_model('strata', p, 32, 12)
             self.assertEqual(info['maximum'], 1048576)
-            self.assertEqual(info['bytes'], 21120)
-            self.assertGreater(info['fit'], 8192)
+            self.assertEqual(info['bytes'], (10560 + 1280) * 2)
+            gpu, ram, ssd = info['tiers']
+            parts = {x['name']: x['value'] for x in ram['parts']}
+            self.assertAlmostEqual(parts['KV copy · 128K'], 131072 * 10560 * 2 / (1 << 30), places=2)
+            self.assertEqual(parts['Experts'], 2.0)  # pinned copy of every expert
+            self.assertEqual(ssd['used'], 0)
+            self.assertEqual(info['verdict']['level'], 'ok')
+            # Little RAM: the PLE table is read back from the SSD.
+            tight = guidance.inspect_model('strata', p, 6, 12)
+            self.assertEqual(tight['verdict']['level'], 'warn')
+            self.assertGreater(tight['tiers'][2]['used'], 1)
+            # Not even the pinned experts and KV fit: refuse to suggest a plan.
+            short = guidance.inspect_model('strata', p, 2, 12)
+            self.assertEqual(short['verdict']['level'], 'danger')
+            self.assertIsNone(short['auto'])
             self.assertIsNone(guidance.inspect_model('strata', p, 32, 0)['fit'])
+
+    def test_strata_auto_leaves_headroom(self):
+        import guidance
+        with tempfile.TemporaryDirectory() as root:
+            p = dict(model=self.strata_config(root), parallel='1', reserve='', context='', resident='')
+            auto = guidance.inspect_model('strata', p, 12, 12)['auto']
+            ctx, resident = int(auto['context']), int(auto['resident'])
+            self.assertIn(resident, (0, 8192, 16384, 32768))
+            m = guidance.strata_model(__import__('json').loads(Path(p['model']).read_text()), p)
+            self.assertEqual((ctx, resident), (524288, 32768))
+            plan = guidance.strata_place(m, ctx, resident, 12, 12)
+            self.assertLess(plan['tiers'][1]['used'] - plan['tiers'][1]['parts'][3]['value'], 12 - 3.2)
+            # The next larger context would cut into the headroom.
+            bigger = guidance.CONTEXTS[guidance.CONTEXTS.index(ctx) + 1]
+            self.assertGreater(guidance.strata_place(m, bigger, resident, 12 - 3.2, 12 - 1.1)['ram_short'], 0)
+            # Small contexts keep the whole KV cache on the card.
+            small = guidance.inspect_model('strata', p, 4.6, 12)['auto']
+            self.assertEqual((small['context'], small['resident']), ('32768', '0'))
+
+    def test_reclaims_running_server_memory(self):
+        with patch.object(app, 'memory', return_value=(10.0, 2.0)), \
+             patch.object(app, 'status', return_value=dict(owned=True)), \
+             patch.object(app, 'held', return_value=(8.0, 9.0)), \
+             patch.object(app.guidance, 'inspect_model', return_value={}) as inspect:
+            self.assertTrue(app.dispatch('guidance', 'strata', {})['reclaimed'])
+            self.assertEqual(inspect.call_args.args[2:], (18.0, 11.0))
 
 
 class PanelActionTests(unittest.TestCase):

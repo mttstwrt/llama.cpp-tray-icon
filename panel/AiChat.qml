@@ -144,25 +144,10 @@ ColumnLayout {
         }
     }
 
-    Rectangle {
+    AiPlan {
         visible: page.ui.hasEngines
         Layout.fillWidth: true
-        implicitHeight: hint.implicitHeight + 20
-        radius: 12
-        color: AiStyle.tint(AiStyle.accent, 0.08)
-        RowLayout {
-            id: hint
-            anchors.fill: parent
-            anchors.margins: 10
-            spacing: 8
-            AiIcon { name: "insights"; size: 18; color: AiStyle.accent }
-            AiText {
-                Layout.fillWidth: true
-                wrapMode: Text.WordWrap
-                muted: true
-                text: page.ui.hint.note ? page.ui.tokenSummary : "Select context to see presets and memory estimates."
-            }
-        }
+        ui: page.ui
     }
 
     Item { Layout.fillHeight: true; visible: page.ui.hasEngines }

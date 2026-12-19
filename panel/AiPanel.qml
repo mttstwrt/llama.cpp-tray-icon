@@ -65,7 +65,7 @@ Rectangle {
         return latest ? Qt.formatDateTime(new Date(latest * 1000), "ddd h:mm AP") : ""
     }
     readonly property int updateCount: Object.values(updates).filter(item => item.available).length
-    readonly property string tokenSummary: (key === "muse" ? "Serving preset " : "Model max ") + label(hint.maximum)
+    readonly property string tokenSummary: hint.capacity ? hint.capacity : (key === "muse" ? "Serving preset " : "Model max ") + label(hint.maximum)
         + (hint.fit != null ? "  ·  Est. KV fit " + (hint.fit ? Math.floor(hint.fit / 1024) + "K" : "below 1K") : "")
         + (hint.gpu ? "  ·  " + hint.gpu + " GiB VRAM free" : "  ·  VRAM unknown")
 
@@ -136,7 +136,8 @@ Rectangle {
         probe.command = base.concat(["guidance", key, probe.input])
         probe.running = true
     }
-    onDraftChanged: { hint = {}; delay.restart() }
+    // Keep the last plan on screen while a changed draft is measured again.
+    onDraftChanged: delay.restart()
     onPageChanged: if (page === "chat") delay.restart()
     Timer { id: delay; interval: 220; onTriggered: win.measure() }
     Timer { interval: 10000; repeat: true; running: win.visible && win.page === "chat"; onTriggered: win.measure() }
@@ -151,7 +152,14 @@ Rectangle {
             }
         }
     }
+    function applyAuto() {
+        if (!hint.auto) return
+        draft = Object.assign({}, draft, {context: hint.auto.context, resident: hint.auto.resident})
+        failed = false
+        message = "Auto: " + hint.auto.note + " Start or apply to use it."
+    }
     function pickModel(path) {
+        hint = {}
         let inherited = key === "strata" ? {context: "", resident: "", reserve: ""} : {}
         draft = Object.assign({}, draft, inherited, {model: path})
     }
@@ -168,6 +176,7 @@ Rectangle {
     function selectBackend(k) {
         if (draft.model !== undefined) drafts[key] = draft
         key = k
+        hint = {}
         draft = Object.assign({}, drafts[k] || db.profiles[k])
         message = ""
     }
@@ -490,7 +499,7 @@ Rectangle {
                 Layout.fillWidth: true; muted: true; wrapMode: Text.WordWrap
                 text: (win.hint.ram ? win.hint.ram + " GiB RAM free. " : "") + (win.hint.note || "Checking memory…")
                     + (win.hint.spill ? " RAM pressure may cause disk paging." : "")
-                    + (win.current.owned ? " Free memory excludes the running server." : "")
+                    + (win.hint.reclaimed ? " Counts the running server's memory as free, since applying restarts it." : "")
             }
             GridLayout {
                 columns: 5; rowSpacing: 6; columnSpacing: 6
@@ -527,8 +536,12 @@ Rectangle {
             }
             AiText {
                 Layout.fillWidth: true; muted: true; wrapMode: Text.WordWrap
-                color: tokens.selected > tokens.limit && tokens.limit || win.hint.fit != null && tokens.resident > win.hint.fit ? AiStyle.danger : AiStyle.soft
+                color: tokens.selected > tokens.limit && tokens.limit || win.hint.fit != null && tokens.resident > win.hint.fit
+                    || !tokens.kv && win.hint.context_fit != null && tokens.selected > win.hint.context_fit && tokens.resident < tokens.selected
+                    ? AiStyle.danger : AiStyle.soft
                 text: tokens.limit && tokens.selected > tokens.limit ? "Above the " + (tokens.kv ? "context" : "reported model limit") + "."
+                    : !tokens.kv && win.hint.context_fit != null && tokens.selected > win.hint.context_fit && tokens.resident < tokens.selected
+                        ? "Above the ~" + win.label(win.hint.context_fit) + " context RAM can hold with KV streaming."
                     : !tokens.kv && tokens.selected && tokens.resident > tokens.selected ? "Applying will reduce resident KV to match the shorter context."
                     : win.hint.bytes && tokens.resident ? "Estimated KV " + (win.hint.bytes * tokens.resident / 1073741824).toFixed(2) + " GiB"
                         + (win.hint.fit != null && tokens.resident > win.hint.fit ? " · Above the current estimate. Try a smaller cache." : "")

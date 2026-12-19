@@ -103,18 +103,35 @@ them running. Profiles live in `~/.config/inference-panel/settings.json`
 
 ### Reading memory hints
 
-The visible Chat page samples available RAM and the most free VRAM on a
-single NVIDIA GPU every ten seconds. Running processes count against free
-memory, including the server you may be replacing. Estimates are advisory.
+The Chat page shows where a launch's memory goes, refreshed every ten
+seconds from available RAM and the most free VRAM on one NVIDIA GPU. The card
+has a verdict, a **GPU** and a **RAM** bar split by part, and an **SSD** line for
+data the OS has to read back from the drive because RAM cannot hold it. Red
+means memory that cannot be paged does not fit; amber means the launch works
+but reads from the SSD while it answers. When the panel's own server is
+running, its memory counts as free, since applying the change restarts it.
+Estimates are advisory.
 
-- GGUF headers supply model context limits when available. For supported
-  transformer architectures the estimate includes all weight shards, 1.5 GiB
-  of runtime space and the selected KV precision. CPU KV uses a conservative
-  RAM budget. Partial offload can differ substantially.
-- Strata Qwen4-35B GGUF profiles use the KV format, parallel slots, reserve
-  and allowances for vision and speculation. With automatic expert streaming
-  the estimate assumes an 8 GiB GPU base for large trunks. RAM pressure can
-  still cause disk paging. The context limit and resident KV budget differ.
+- **Strata** (Qwen4 Q4-lite run configs) reads the run configuration and its
+  files: the dense trunk, the experts (from the pack's `native_experts.txt`),
+  the PLE table, the draft head, vision and the VRAM reserve. Constants follow
+  Strata's `qwen4_fit.py`. With KV streaming (`KV in VRAM` below the context)
+  the whole K/V lives in pinned RAM and only the resident window and the
+  sparse indexer sit in VRAM. The expert cache takes the VRAM left over. By
+  default every expert also has a pinned RAM copy; `--mmap-experts`,
+  `--resident-experts` and `--resident-budget-gib` change that. The PLE table
+  and paged experts use the page cache, and what does not fit there is read
+  from the SSD.
+- **Auto** (Strata) picks the largest context whose pinned RAM still leaves
+  2 GiB plus 10% of free RAM, and 0.5 GiB plus 5% of free VRAM, while keeping at
+  least 1 GiB of experts on the card. It keeps 32K KV tokens in VRAM (16K or 8K
+  when VRAM is tight), because Strata measured that a larger resident window
+  barely changes speed while VRAM spent on experts does. Contexts up to 32K
+  keep the whole KV cache in VRAM. Auto fills the draft. Start or apply to use it.
+- **llama.cpp** reads GGUF headers. For supported transformer architectures it
+  places weights and KV by GPU layers (`auto` offloads what fits), adds 1.5
+  GiB of runtime, keeps CPU layers' weights in the page cache and reports
+  anything beyond RAM as SSD reads.
 - Known Muse Glimmer 1.5 CUDA variants show their serving preset. Unknown
   limits and unsupported KV layouts are left unestimated.
 

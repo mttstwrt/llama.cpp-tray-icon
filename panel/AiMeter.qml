@@ -56,8 +56,9 @@ RowLayout {
     }
     AiText {
         visible: meter.showValue
-        text: meter.total > 0 ? meter.used.toFixed(1) + "/" + Math.round(meter.total) + "G" : "n/a"
+        text: meter.total > 0 ? meter.used.toFixed(1) + "/" + (meter.total < 100 ? meter.total.toFixed(1) : Math.round(meter.total)) + "G" : "n/a"
         muted: true
+        color: meter.total > 0 && meter.used > meter.total + 0.05 ? AiStyle.danger : AiStyle.soft
         font.pixelSize: 12
         font.features: { "tnum": 1 }
     }
