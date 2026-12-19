@@ -24,6 +24,7 @@ Rectangle {
     readonly property var pages: [
         {id: "home", label: "Home", glyph: "space_dashboard"},
         {id: "chat", label: "Chat", glyph: "chat"},
+        {id: "models", label: "Models", glyph: "inventory_2"},
         {id: "image", label: "Image", glyph: "image", kinds: ["image"]},
         {id: "3d", label: "3D", glyph: "view_in_ar", kinds: ["3d"]},
         {id: "voice", label: "Voice", glyph: "graphic_eq", kinds: ["conversation", "tts"]},
@@ -32,6 +33,7 @@ Rectangle {
     readonly property var footers: ({
         home: "Click a card for details. Start uses each service's saved settings.",
         chat: "Save keeps your edits. Start or restart applies them together.",
+        models: "Sizes count each shared file once. Delete keeps files another model uses.",
         image: "Services bind to 127.0.0.1. Refresh after a setup terminal finishes.",
         "3d": "Stop the host before installing add-ons. Refresh after setup.",
         voice: "Services bind to 127.0.0.1. Refresh after a setup terminal finishes.",
@@ -50,6 +52,9 @@ Rectangle {
     property string operation
     property var suggestions: ({rows: [], note: ""})
     property var found: ({})
+    property var library: ({})
+    property string afterJob
+    property string confirmNote
     readonly property bool busy: job.running
     property string targetKey
     property var jobData: ({})
@@ -76,6 +81,34 @@ Rectangle {
         page = name
         message = ""
         remember.restart()
+        if (name === "models") loadLibrary()
+    }
+    function loadLibrary() {
+        if (job.running) afterJob = "library"
+        else request("library")
+    }
+    function gb(bytes) {
+        let v = (bytes || 0) / 1e9
+        return v >= 100 ? Math.round(v) + " GB" : v.toFixed(1) + " GB"
+    }
+    function useModel(entry) {
+        selectBackend(entry.backend)
+        pickModel(entry.use)
+        go("chat")
+        message = "Selected " + entry.title + ". Save or Start to use it."
+    }
+    function reviewModel(kind, entry) {
+        confirmNote = kind === "delete"
+            ? "Deletes up to " + gb(entry.size - entry.shared) + " from " + entry.title
+                + (entry.shared > 0 ? ". Files shared with " + entry.shared_with.join(", ") + " stay." : ".")
+                + (entry.used_by.length ? " It is selected in " + entry.used_by.map(k => serviceName(k)).join(", ") + "." : "")
+            : "Downloads the changed files of " + entry.title + ". The old revision stays until you delete it."
+        pending = {kind: kind, name: entry.id}
+        request("preview", pending, key)
+    }
+    function checkModelUpdates() {
+        message = "Checking Hugging Face…"
+        request("model-updates")
     }
     function pageFor(kind) {
         return pages.find(p => (p.kinds || []).includes(kind)).id
@@ -195,7 +228,9 @@ Rectangle {
     }
     function reviewInstall(row, options) {
         if (!row) return
+        confirmNote = ""
         pending = {kind: "pull", name: row.name, variant: row.variant, folder: "",
+                   base: found.model ? found.model.root : "",
                    ple: row.backend === "strata" ? options.ple : "", drafter: row.backend === "strata" ? options.drafter : ""}
         request("preview", pending, row.backend)
     }
@@ -219,6 +254,7 @@ Rectangle {
     }
     function review(kind, backend = key) {
         pending = {kind: kind, name: download.text.trim(), variant: variant.text.trim(), folder: pull.folder}
+        confirmNote = ""
         request("preview", pending, backend)
     }
     function refresh() {
@@ -268,6 +304,11 @@ Rectangle {
     }
     Process {
         id: job
+        onRunningChanged: if (!running && win.afterJob !== "") {
+            let next = win.afterJob
+            win.afterJob = ""
+            win.request(next)
+        }
         stdout: SplitParser {
             onRead: line => {
                 let reply = JSON.parse(line)
@@ -281,8 +322,14 @@ Rectangle {
                     win.selectBackend(selected)
                     if (first && win.pages.concat([{id: "backends"}]).some(p => p.id === result.page)) win.page = result.page
                     win.checkUpdates()
+                    if (first && win.page === "models") win.afterJob = "library"
                 } else if (win.operation === "resolve") {
                     win.found = result
+                } else if (win.operation === "library") {
+                    win.library = result
+                } else if (win.operation === "model-updates") {
+                    win.message = result
+                    win.afterJob = "library"
                 } else if (win.operation === "discover") {
                     win.suggestions = result
                     if (win.visible) choices.open()
@@ -343,7 +390,7 @@ Rectangle {
             AiAction {
                 glyph: "refresh"; fallback: "⟳"; quiet: true; tip: "Refresh"
                 enabled: !job.running
-                onClicked: { win.request("catalog"); win.refresh() }
+                onClicked: { win.request("catalog"); win.refresh(); if (win.page === "models") win.afterJob = "library" }
             }
             AiAction { glyph: "close"; fallback: "×"; quiet: true; tip: "Hide panel"; onClicked: win.dismissed() }
         }
@@ -389,6 +436,7 @@ Rectangle {
                 enabled: !!win.db && !job.running
                 AiHome { ui: win }
                 AiChat { ui: win }
+                AiModels { ui: win }
                 AiServices { ui: win; kinds: ["image"] }
                 AiServices { ui: win; kinds: ["3d"] }
                 AiServices { ui: win; kinds: ["conversation", "tts"] }
@@ -626,7 +674,14 @@ Rectangle {
             anchors.fill: parent
             spacing: 10
             Title { text: "Review command" }
-            AiText { muted: true; text: "This runs in a terminal so you can watch it." }
+            AiText {
+                visible: win.confirmNote !== ""
+                Layout.fillWidth: true
+                wrapMode: Text.WordWrap
+                color: win.pending && win.pending.kind === "delete" ? AiStyle.danger : AiStyle.ink
+                text: win.confirmNote
+            }
+            AiText { muted: true; text: "This runs in a terminal so you can watch it. Refresh when it finishes." }
             ScrollView {
                 Layout.fillHeight: true; Layout.fillWidth: true
                 TextArea {

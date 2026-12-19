@@ -17,6 +17,7 @@ import panel_tools
 import guidance
 import media
 import models as finder
+import library
 
 HERE = Path(__file__).resolve().parent
 HOME = Path.home()
@@ -258,9 +259,13 @@ def strata_catalog():
     return strata_mcp.Tools(strata_mcp.Strata(root)).strata_models()
 
 
+def strata_data():
+    return Path(os.getenv('STRATA_DATA_DIR') or SOURCE.parent / 'Strata-data')
+
+
 def strata_files():
     """Names of the model files already in Strata's data folder."""
-    data = Path(os.getenv('STRATA_DATA_DIR') or SOURCE.parent / 'Strata-data') / 'models'
+    data = strata_data() / 'models'
     names = set()
     for folder in data.glob('*'):
         if folder.is_dir():
@@ -666,8 +671,57 @@ def control(key, action, changes):
     return 'Launch submitted · check Logs if the server exits'
 
 
+MODEL_STATE = CONFIG.parent / 'models.json'
+
+
 def snapshot():
-    return {k: status(k) for k in NAMES}
+    states = {k: status(k) for k in NAMES}
+    for k, state in states.items():
+        if state['state'] == 'Listening' and state['owned']:
+            try:
+                library.record_worked(MODEL_STATE, profile(k).get('model', ''))
+            except OSError:
+                pass
+    return states
+
+
+def journal(key):
+    try:
+        return subprocess.run(['journalctl', '--user', '-u', unit(key), '-n', '20000', '-o', 'cat', '--no-pager'],
+                              capture_output=True, text=True, timeout=10).stdout
+    except (OSError, subprocess.SubprocessError):
+        return ''
+
+
+def library_context():
+    hosts = [(k, s['name'], media.root(s) / 'models', s.get('models', [])) for k, s in registry().items()
+             if s.get('models') and not s.get('host')]
+    return dict(models=MODELS, hub=HUB, llama_cache=CACHE / 'llama.cpp',
+                strata_source=SOURCE if (SOURCE / 'terminal').is_dir() else None, strata_data=strata_data(),
+                media=hosts, profiles={k: profile(k).get('model', '') for k in NAMES},
+                running={k: status(k)['owned'] for k in NAMES}, state=MODEL_STATE,
+                updates=CACHE / 'inference-panel/model-updates.json', journal=journal,
+                delete_roots=[MODELS, HUB, CACHE / 'llama.cpp', strata_data(), SOURCE / 'terminal']
+                + [root for _, _, root, _ in hosts])
+
+
+def model_recipe(kind, entry):
+    ctx = library_context()
+    if kind == 'delete':
+        _, paths = library.delete_plan(ctx, entry)
+        return ['rm', '-rf', '--one-file-system', '--', *paths]
+    row, _ = library.find(ctx, entry)
+    if row.get('managed') or not finder.REPO.match(row.get('source') or ''):
+        raise ValueError('Update this model with its own backend.')
+    pattern = row.get('pattern') or ''
+    if row['backend'] == 'muse':
+        pattern = str(Path(row['use']).parent.name) + '/*'
+    if not pattern or pattern.startswith('-'):
+        raise ValueError('No file pattern recorded for this model.')
+    args = ['hf', 'download', row['source'], '--include', pattern]
+    if row.get('kind') == 'folder':
+        args += ['--local-dir', str(MODELS.joinpath(*row['source'].split('/')))]
+    return args
 
 
 def catalog():
@@ -695,7 +749,7 @@ def model_count(spec):
                for path in (base / folder).rglob('*') if path.suffix.lower() in WEIGHTS and path.is_file())
 
 
-PAGES = ('home', 'chat', 'image', '3d', 'voice', 'apps', 'backends')
+PAGES = ('home', 'chat', 'models', 'image', '3d', 'voice', 'apps', 'backends')
 
 
 def save_ui(data):
@@ -786,6 +840,12 @@ def dispatch(action, key, data):
         return discover(key, data.get('name', ''))
     if action == 'resolve':
         return resolve_models(str(data.get('query', '')))
+    if action == 'library':
+        return library.inventory(library_context()) | dict(folder=str(MODELS))
+    if action == 'model-updates':
+        results = library.update_check(library_context())
+        found = sum(1 for r in results.values() if r.get('available'))
+        return f'{found} update{"s" * (found != 1)} available' if found else 'All checked models are current'
     if action == 'catalog':
         return catalog()
     if action == 'status':
@@ -804,8 +864,11 @@ def dispatch(action, key, data):
         kind = data['kind']
         if kind == 'update' and status(key)['state'] not in ('Stopped', 'Failed'):
             raise ValueError('Stop the server before updating and check that its port is free.')
-        args = recipe(key, kind, data.get('name', ''), data.get('variant', ''), data.get('folder', ''),
-                      {k: data[k] for k in ('ple', 'drafter') if data.get(k)})
+        if kind in ('delete', 'model-update'):
+            args = model_recipe(kind, str(data.get('name', '')))
+        else:
+            args = recipe(key, kind, data.get('name', ''), data.get('variant', ''), data.get('folder', ''),
+                          {k: data[k] for k in ('ple', 'drafter') if data.get(k)})
         if kind == 'remove' and status(key)['owned']:
             raise ValueError('Stop this server before uninstalling')
         command = shlex.join(args)
@@ -813,6 +876,12 @@ def dispatch(action, key, data):
             return command
         if command != data['confirmed']:
             raise ValueError('Command changed. Review again.')
+        if kind == 'pull' and key in NAMES:
+            try:
+                library.record_source(MODEL_STATE, data.get('name', ''), data.get('variant', ''), key,
+                                      str(data.get('base', ''))[:200])
+            except OSError:
+                pass
         terminal(args)
         return 'Opened terminal · refresh when finished'
     raise ValueError('Unknown action')

@@ -287,6 +287,45 @@ metadata (through the `hf` CLI), never weights.
 
 With an empty box, **Browse Strata's catalog** lists every family.
 
+## Models page
+
+**Models** lists what is on disk, grouped by the model it comes from, with
+the disk's free space on top. It reads:
+
+- Strata run configs (`strata-*.json`) and the files they use in Strata's
+  data folder: pack, prepared trunk, PLE table, vision projector, draft layer,
+  and the downloaded shards the trunk was prepared from;
+- GGUF quants and Muse checkpoints in the Hugging Face cache, one entry per
+  complete quant (shards together) or per Muse variant, plus the repository's
+  other files and unfinished downloads;
+- GGUF quants under `~/Models/<org>/<repo>` (from `hf download --local-dir`);
+- weights in the model folders of image and 3D hosts such as ComfyUI.
+
+Hugging Face caches link one real file from several places, and Strata
+configs share files, so each real file is counted once. An entry says how much
+it shares and with which models. Each entry shows:
+
+- **Selected in** / **Running**: the Chat profile that uses it.
+- **Worked here**: it reached Listening under the panel, or its log shows
+  answers. The speed is the median decode speed of recent answers, from
+  Strata's log or llama-server's journal.
+- **Old revision**, **Incomplete**, **Unfinished**, **Modified**.
+- Where it came from: repository and revision, or Strata.
+
+**Use** selects the model on the Chat page. **Delete** previews an `rm`
+command that lists only paths no other entry uses, all inside the model
+folders. It refuses a model a running server uses, and an unfinished
+download written to in the last hour. **Check updates** compares the
+SHA-256 of each downloaded file with the repository's current one (Strata
+manages its own files). **Update** downloads the changed files; the old
+revision stays listed until you delete it, and Chat keeps the old path until
+you select the new one.
+
+The panel keeps a small state file, `~/.config/inference-panel/models.json`:
+the base model behind each download confirmed in **Add model** (used for
+grouping) and when each model last reached Listening. Update results are
+cached in `~/.cache/inference-panel/model-updates.json`.
+
 ## Installing engines and models
 
 The built-in setup recipes target Arch/CachyOS with NVIDIA CUDA. Review a
