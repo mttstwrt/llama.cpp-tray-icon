@@ -61,14 +61,24 @@ def gguf_fields(path):
             if f.tell() > 8 * 1024**2:
                 break
             name, kind = string(), number('I')
+            if name.startswith('tokenizer.'):
+                break  # the vocabulary follows the architecture's keys
             if kind == 8:
                 length = number('Q')
                 f.seek(length, 1)
             elif kind == 9:
                 item, count = number('I'), number('Q')
-                if item == 8 or item == 9 or item > 12:
-                    break  # tokenizer strings normally follow the architecture
-                f.seek(count * (1, 1, 2, 2, 4, 4, 4, 1, 0, 0, 8, 8, 8)[item], 1)
+                if item == 9 or item > 12:
+                    break
+                if item == 8:
+                    # String lists such as general.tags can come before the
+                    # architecture's keys: skip them within the header budget.
+                    for _ in range(count):
+                        f.seek(number('Q'), 1)
+                        if f.tell() > 8 * 1024**2:
+                            return fields
+                else:
+                    f.seek(count * (1, 1, 2, 2, 4, 4, 4, 1, 0, 0, 8, 8, 8)[item], 1)
             elif kind <= 12:
                 fields[name] = number('BbHhIif???Qqd'[kind])
             else:

@@ -114,6 +114,21 @@ class MemoryTests(unittest.TestCase):
             path.write_bytes(b'GGUF')
             self.assertIsNone(guidance.inspect_model('llama', dict(model=str(path)), 8, 4)['maximum'])
 
+    def test_gguf_fields_past_string_lists(self):
+        import struct
+        import guidance
+        def text(v):
+            return struct.pack('<Q', len(v)) + v.encode()
+        with tempfile.TemporaryDirectory() as root:
+            # Qwen4's trunk lists general.tags before its context length.
+            path = Path(root, 'tagged.gguf')
+            path.write_bytes(struct.pack('<4sIQQ', b'GGUF', 3, 0, 3)
+                             + text('general.tags') + struct.pack('<IIQ', 9, 8, 2) + text('a') + text('long tag')
+                             + text('qwen4exp.context_length') + struct.pack('<II', 4, 1048576)
+                             + text('qwen4exp.block_count') + struct.pack('<II', 4, 40))
+            self.assertEqual(guidance.gguf_fields(path),
+                             {'qwen4exp.context_length': 1048576, 'qwen4exp.block_count': 40})
+
     def strata_config(self, root, **extra):
         import json
         GIB = 1 << 30
