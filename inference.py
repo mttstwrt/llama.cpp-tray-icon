@@ -36,12 +36,13 @@ HUB = Path(os.getenv('HF_HUB_CACHE') or Path(os.getenv('HF_HOME') or CACHE / 'hu
 NAMES = {'llama': 'llama.cpp', 'strata': 'Strata', 'muse': 'Muse'}
 DEFAULTS = {
     'llama': dict(model='', port='8081', context='8192', layers='auto', cache='f16', kv='on'),
-    'strata': dict(model='', port='8080', parallel='1', queue='8', context='', resident='', reserve=''),
+    'strata': dict(model='', port='8080', parallel='1', queue='8', context='', resident='', reserve='', lan='off'),
     'muse': dict(model='', port='8000', context='', concurrency='4', prefixes='8', dflash='auto', vision=''),
 }
 LABELS = dict(model='Model', port='Port', context='Context tokens', layers='GPU layers',
               parallel='Parallel slots', queue='Queue limit', dflash='DFlash', vision='Vision file', cache='KV precision', kv='KV on GPU',
-              concurrency='Sessions', prefixes='Prefix cache slots', resident='KV in VRAM · tokens', reserve='VRAM reserve · MiB')
+              concurrency='Sessions', prefixes='Prefix cache slots', resident='KV in VRAM · tokens', reserve='VRAM reserve · MiB',
+              lan='LAN access')
 PULL = {'llama': ['Hugging Face repository', 'org/model-GGUF', 'File pattern', '*Q4_K_M*.gguf'],
         'strata': ['Model family', 'qwen', 'Size', 'Q2_0'],
         'muse': ['Checkpoint', 'glimmer_1_5', 'Variant (optional)', 'cuda-int4-text']}
@@ -363,7 +364,7 @@ def profile(key, changes=None):
         if field == 'cache':
             if value not in ('f16', 'q8_0', 'q4_0'):
                 raise ValueError('Use f16, q8_0 or q4_0 for KV precision')
-        elif field in ('dflash', 'kv'):
+        elif field in ('dflash', 'kv', 'lan'):
             if value not in ('on', 'off'):
                 raise ValueError(f'{LABELS[field]} must be on or off')
         elif field not in ('model', 'vision') and not (field == 'layers' and value == 'auto'):
@@ -422,7 +423,10 @@ def launch(key, p):
         if p['dflash'] != 'auto':
             args.append('--dflash' if p['dflash'] == 'on' else '--no-dflash')
         return args
-    bind = ['--host', '127.0.0.1', '--port', p['port']]
+    # Only Strata may listen beyond this PC: its server checks Host and Origin
+    # headers itself and warns when it runs without an API key.
+    host = '0.0.0.0' if key == 'strata' and p['lan'] == 'on' else '127.0.0.1'
+    bind = ['--host', host, '--port', p['port']]
     if key == 'llama':
         return [exe, '-m', local(model, ['.gguf']), '--ctx-size', p['context'],
                 '--gpu-layers', p['layers'], '--cache-type-k', p['cache'], '--cache-type-v', p['cache'],
@@ -527,11 +531,38 @@ def service(key):
                              '-p', 'ActiveState', '-p', 'Description'],
                             text=True, capture_output=True, timeout=4)
     info = dict(line.split('=', 1) for line in result.stdout.splitlines() if '=' in line)
-    match = re.fullmatch(r'Inference panel port (\d+)', info.get('Description', ''))
+    match = DESCRIPTION.fullmatch(info.get('Description', ''))
     state = info.get('ActiveState', 'unavailable')
     if state != 'inactive' and not match and state != 'unavailable':
         return 'foreign', None
     return state, int(match[1]) if match else None
+
+
+# The unit description records the port and, for a LAN bind, says so: the
+# panel reads both back from the running unit rather than the saved profile.
+DESCRIPTION = re.compile(r'Inference panel port (\d+)( on LAN)?')
+
+
+def on_lan(key):
+    """Whether the panel-managed unit of `key` was started listening on the LAN."""
+    try:
+        result = subprocess.run(['systemctl', '--user', 'show', unit(key), '-p', 'Description'],
+                                text=True, capture_output=True, timeout=4)
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    match = DESCRIPTION.fullmatch(result.stdout.strip().partition('=')[2])
+    return bool(match and match[2])
+
+
+def lan_address():
+    """This PC's IPv4 address on the default route (a UDP connect sends nothing), or None."""
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+            s.connect(('10.255.255.255', 1))
+            ip = s.getsockname()[0]
+    except OSError:
+        return None
+    return None if ip.startswith(('127.', '169.254.', '0.')) else ip
 
 
 def listening(port):
@@ -553,7 +584,10 @@ def status(key):
         label = ('Listening' if busy else 'Starting') if owned else ('Port busy' if busy else 'Stopped')
     path = registry()[key].get('web_path', '/') if key not in NAMES else '/'
     web_url = f'http://127.0.0.1:{port}{path}' if label == 'Listening' and key != 'muse' else None
-    return dict(state=label, port=port, owned=owned, installed=Path(binary(key)).is_file(), web_url=web_url)
+    lan = key == 'strata' and owned and on_lan(key)
+    ip = lan_address() if lan and label == 'Listening' else None
+    return dict(state=label, port=port, owned=owned, installed=Path(binary(key)).is_file(), web_url=web_url,
+                lan=lan, lan_url=f'http://{ip}:{port}/' if ip else None)
 
 
 def server_json(port, path):
@@ -683,7 +717,8 @@ def control(key, action, changes):
         cwd = media.root(spec)
         env = [f'--setenv={name}={value}' for name, value in media.environment(spec).items()]
     checked(['systemd-run', '--user', '--collect', '--unit', unit(key),
-             '--description', f'Inference panel port {port}', '--property=Type=exec',
+             '--description', f'Inference panel port {port}' + (' on LAN' if p.get('lan') == 'on' else ''),
+             '--property=Type=exec',
              '--expand-environment=no', '--working-directory', str(cwd), *env, '--', *args])
     if key in NAMES:
         save(key, p)

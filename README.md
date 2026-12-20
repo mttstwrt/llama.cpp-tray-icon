@@ -83,7 +83,7 @@ servers.
 | Backend | Default port | Controls |
 | --- | --- | --- |
 | llama.cpp | 8081 | GGUF file, context length, GPU layers, KV precision and GPU cache offload |
-| Strata | 8080 | Trusted run config, context, KV tokens resident in VRAM, VRAM reserve in MiB, parallel slots and queue limit |
+| Strata | 8080 | Trusted run config, context, KV tokens resident in VRAM, VRAM reserve in MiB, parallel slots, queue limit and LAN access |
 | Muse | 8000 | Selected checkpoint or local .pte/.ptn, context, sessions, prefix cache, DFlash and optional ROCm vision file |
 
 Click **Context tokens** or **KV in VRAM** for presets or an exact value.
@@ -96,7 +96,13 @@ removes the paging flag. Strata overrides go into a private launch copy beside
 the panel settings. The original setup JSON stays unchanged. Choose context
 lengths and cache modes supported by the selected engine and model.
 
-The panel binds servers to loopback. It controls only recognized
+The panel binds servers to loopback. The one exception is Strata's **LAN
+access** toggle. Set it to **LAN**, then Start or Apply & restart, and Strata
+listens on `0.0.0.0`. The switch sits beside the port, and Strata's card then
+shows **LAN** with the address other devices use. Strata answers its LAN address and this
+PC's name and asks for no API key unless the run config sets `api_key`, so
+anyone on the network can use the model. A firewall may still block the port.
+Web UI and OpenCode setup keep using `127.0.0.1`. The panel controls only recognized
 `inference-panel-<id>.service` user units for chat engines and registry services. Closing the UI leaves
 them running. Profiles live in `~/.config/inference-panel/settings.json`
 (or under `$XDG_CONFIG_HOME`).

@@ -113,6 +113,39 @@ class Recipes(unittest.TestCase):
         self.assertIn(str(file), args)
         self.assertEqual(file.read_text(), '{"args":[]}')
 
+    def test_strata_lan(self):
+        folder = self.root / 'terminal'
+        folder.mkdir()
+        file = folder / 'strata-test.json'
+        file.write_text('{"args":[]}')
+        def host(changes):
+            args = app.launch('strata', app.profile('strata', {'model': str(file), **changes}))
+            return args[args.index('--host') + 1]
+        self.assertEqual(host({}), '127.0.0.1')
+        self.assertEqual(host({'lan': 'on'}), '0.0.0.0')
+        with self.assertRaises(ValueError):
+            app.profile('strata', {'lan': 'yes'})
+        with self.assertRaises(ValueError):
+            app.profile('llama', {'lan': 'on'})
+        with patch.object(app, 'service', return_value=('inactive', None)), \
+             patch.object(app, 'binary', return_value='/usr/bin/true'), \
+             patch.object(app, 'listening', return_value=False), \
+             patch.object(app.subprocess, 'run') as run:
+            run.return_value.returncode = 0
+            app.control('strata', 'start', {'model': str(file), 'lan': 'on'})
+            args = run.call_args.args[0]
+            self.assertEqual(args[args.index('--description') + 1], 'Inference panel port 8080 on LAN')
+        self.assertTrue(app.DESCRIPTION.fullmatch('Inference panel port 8080 on LAN')[2])
+        self.assertIsNone(app.DESCRIPTION.fullmatch('Inference panel port 8080')[2])
+        with patch.object(app, 'service', return_value=('active', 8080)), \
+             patch.object(app, 'listening', return_value=True), \
+             patch.object(app, 'on_lan', return_value=True), \
+             patch.object(app, 'lan_address', return_value='192.168.1.20'):
+            info = app.status('strata')
+            self.assertTrue(info['lan'])
+            self.assertEqual(info['lan_url'], 'http://192.168.1.20:8080/')
+            self.assertEqual(info['web_url'], 'http://127.0.0.1:8080/')
+
     def test_muse(self):
         args = app.launch('muse', app.profile('muse', {'dflash': 'off'}))
         self.assertEqual(args[1], 'serve')

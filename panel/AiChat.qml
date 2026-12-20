@@ -73,6 +73,8 @@ ColumnLayout {
                             font.pixelSize: 12
                             color: engine.selected ? AiStyle.selectedInk : AiStyle.soft
                             text: (engine.info.state || "Checking…") + "  ·  " + (engine.info.port || "…")
+                                + (engine.info.lan_url ? "  ·  LAN " + engine.info.lan_url.split("/")[2].split(":")[0]
+                                   : engine.info.lan ? "  ·  LAN" : "")
                         }
                     }
                 }
@@ -105,17 +107,22 @@ ColumnLayout {
         columnSpacing: 12
         rowSpacing: 10
         Repeater {
-            model: page.ui.db && page.ui.hasEngines ? Object.keys(page.ui.db.profiles[page.ui.key]).filter(f => f !== "model") : []
+            model: page.ui.db && page.ui.hasEngines ? Object.keys(page.ui.db.profiles[page.ui.key]).filter(f => f !== "model" && f !== "lan") : []
             ColumnLayout {
                 id: setting
                 required property string modelData
                 readonly property var choice: page.choices[modelData] || null
                 readonly property bool tokens: ["context", "resident"].includes(modelData)
                 readonly property string inherited: (page.ui.db.defaults[page.ui.draft.model] || {})[modelData] || ""
+                // Strata's LAN switch shares the port's cell: both say where the server listens.
+                readonly property bool lan: modelData === "port" && "lan" in page.ui.db.profiles[page.ui.key]
                 Layout.fillWidth: true
                 Layout.preferredWidth: 1
                 spacing: 5
-                AiText { muted: true; font.pixelSize: 12; text: page.ui.db.labels[setting.modelData] }
+                AiText {
+                    muted: true; font.pixelSize: 12
+                    text: setting.lan ? "Port · reachable from" : page.ui.db.labels[setting.modelData]
+                }
                 AiSegmented {
                     visible: !!setting.choice
                     Layout.fillWidth: true
@@ -133,12 +140,23 @@ ColumnLayout {
                     Accessible.name: page.ui.db.labels[setting.modelData] + " " + text
                     onClicked: page.ui.chooseTokens(setting.modelData)
                 }
-                AiField {
+                RowLayout {
                     visible: !setting.choice && !setting.tokens
-                    text: page.ui.draft[setting.modelData] || ""
-                    Accessible.name: page.ui.db.labels[setting.modelData]
-                    placeholderText: setting.modelData === "vision" ? "Optional .ptn" : setting.inherited || "Default"
-                    onTextEdited: page.ui.edit(setting.modelData, text.trim())
+                    spacing: 6
+                    AiField {
+                        text: page.ui.draft[setting.modelData] || ""
+                        Accessible.name: page.ui.db.labels[setting.modelData]
+                        placeholderText: setting.modelData === "vision" ? "Optional .ptn" : setting.inherited || "Default"
+                        onTextEdited: page.ui.edit(setting.modelData, text.trim())
+                    }
+                    AiSegmented {
+                        visible: setting.lan
+                        name: page.ui.db.labels.lan
+                        options: ["off", "on"]
+                        labels: ({off: "This PC", on: "LAN"})
+                        value: page.ui.draft.lan || "off"
+                        onPicked: value => page.ui.edit("lan", value)
+                    }
                 }
             }
         }
