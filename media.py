@@ -15,7 +15,7 @@ import re
 import shlex
 import shutil
 
-import storage
+import preferences
 
 HERE = Path(__file__).resolve().parent
 KINDS = {'image': 'Image', '3d': '3D', 'conversation': 'Conversation', 'tts': 'Text-to-speech'}
@@ -158,7 +158,7 @@ def services(reserved=()):
 
 def root(spec):
     path = Path(os.getenv(spec.get('env', '')) or spec['source']).expanduser()
-    return (path if path.is_absolute() else storage.AI_HOME / path).absolute()
+    return path.absolute() if path.is_absolute() else preferences.find(path)
 
 
 def python(folder):

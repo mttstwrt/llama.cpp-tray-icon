@@ -46,7 +46,7 @@ MCP_CONFIG = Path.home() / ".config" / "llama" / "mcp-config.json"
 # Applied only where the environment is silent, so a tray started by
 # llama-start.sh uses that script's bind settings rather than contradicting
 # them.
-SERVER_ENV_DEFAULTS = {"LLAMA_ARG_HOST": "0.0.0.0", "LLAMA_ARG_PORT": str(core.PORT)}
+SERVER_ENV_DEFAULTS = {"LLAMA_ARG_HOST": "127.0.0.1", "LLAMA_ARG_PORT": str(core.PORT)}
 SERVER_LOG = Path(
     os.environ.get("XDG_STATE_HOME", os.path.expanduser("~/.local/state"))
 ) / "llama" / "serve.log"

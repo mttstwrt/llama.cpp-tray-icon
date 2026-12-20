@@ -40,6 +40,7 @@ from pathlib import Path
 
 import requests
 
+import preferences
 import tray_core as core
 
 LABEL = "Strata"
@@ -48,12 +49,9 @@ ICON_NAME = "strata-tray"
 # Where the Strata source checkout is: STRATA_SOURCE points at the checkout
 # root; the Terminal part (serve/, tools/, setup.py, the run configs) is its
 # `terminal/` folder.
-# New installs go to the AI home (INFERENCE_HOME, by default the folder that
-# holds this checkout); an existing checkout in ~/dev/Strata keeps working.
-_AI_HOME = Path(os.environ.get("INFERENCE_HOME") or Path(__file__).resolve().parent.parent).expanduser()
-STRATA_SOURCE = Path(os.environ.get("STRATA_SOURCE") or next(
-    (p for p in (_AI_HOME / "Strata", Path.home() / "dev" / "Strata") if (p / "terminal").is_dir()),
-    _AI_HOME / "Strata"))
+# The panel's lookup: the AI home (chosen on Settings or INFERENCE_HOME), earlier
+# homes, then ~/dev/Strata.
+STRATA_SOURCE = preferences.strata_source()
 ROOT = STRATA_SOURCE / "terminal"
 MCP_FILE = ROOT / "tools" / "strata_mcp.py"
 

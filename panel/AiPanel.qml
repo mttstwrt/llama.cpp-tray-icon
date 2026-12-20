@@ -39,7 +39,8 @@ Rectangle {
         image: "Services bind to 127.0.0.1. Refresh after a setup terminal finishes.",
         "3d": "Stop the host before installing add-ons. Refresh after setup.",
         voice: "Services bind to 127.0.0.1. Refresh after a setup terminal finishes.",
-        apps: "Refresh to find newly installed apps."
+        apps: "Refresh to find newly installed apps.",
+        settings: "Environment variables override these. Saved changes apply to the next action."
     })
     property string page: "home"
     property var db: null
@@ -57,6 +58,8 @@ Rectangle {
     property var library: ({})
     property var storage: ({})
     property string storageNote
+    property var preferences: ({})
+    property string preferencesNote
     property string afterJob
     property string confirmNote
     readonly property bool busy: job.running
@@ -87,6 +90,11 @@ Rectangle {
         remember.restart()
         if (name === "models") loadLibrary()
         if (name === "storage") loadStorage()
+        if (name === "settings") loadPreferences()
+    }
+    function loadPreferences() {
+        if (job.running) afterJob = "preferences"
+        else request("preferences")
     }
     function loadStorage() {
         if (job.running) afterJob = "storage"
@@ -347,10 +355,20 @@ Rectangle {
                     let selected = win.db && result.installed.includes(win.key) ? win.key : result.selected
                     win.db = result
                     win.selectBackend(selected)
-                    if (first && win.pages.concat([{id: "backends"}]).some(p => p.id === result.page)) win.page = result.page
+                    if (first && win.pages.concat([{id: "backends"}, {id: "settings"}]).some(p => p.id === result.page)) win.page = result.page
                     win.checkUpdates()
                     if (first && win.page === "models") win.afterJob = "library"
                     if (first && win.page === "storage") win.afterJob = "storage"
+                    if (first && win.page === "settings" || win.preferencesNote) win.afterJob = "preferences"
+                } else if (win.operation === "preferences") {
+                    win.preferences = result
+                    if (win.preferencesNote) { win.message = win.preferencesNote; win.preferencesNote = "" }
+                } else if (win.operation === "preferences-save") {
+                    // Paths changed: reload the model lists, then the page, then show the note.
+                    win.preferencesNote = result
+                    win.library = ({})
+                    win.storage = ({})
+                    win.afterJob = "catalog"
                 } else if (win.operation === "resolve") {
                     win.found = result
                 } else if (win.operation === "library") {
@@ -464,13 +482,19 @@ Rectangle {
                     badge: win.updateCount ? String(win.updateCount) : ""
                     onClicked: win.go("backends")
                 }
+                AiNavItem {
+                    text: "Settings"
+                    glyph: "settings"
+                    selected: win.page === "settings"
+                    onClicked: win.go("settings")
+                }
             }
 
             StackLayout {
                 Layout.fillWidth: true
                 Layout.fillHeight: true
                 Layout.minimumHeight: 0
-                currentIndex: win.pages.map(p => p.id).concat(["backends"]).indexOf(win.page)
+                currentIndex: win.pages.map(p => p.id).concat(["backends", "settings"]).indexOf(win.page)
                 enabled: !!win.db && !job.running
                 AiHome { ui: win }
                 AiChat { ui: win }
@@ -481,6 +505,7 @@ Rectangle {
                 AiServices { ui: win; kinds: ["conversation", "tts"] }
                 AiApps { ui: win }
                 AiBackends { ui: win }
+                AiSettings { ui: win }
             }
         }
 

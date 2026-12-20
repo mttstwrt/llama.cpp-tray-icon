@@ -248,7 +248,7 @@ class InferenceTests(Base):
         extra = self.h.user / 'More'
         write(extra / 'org/Big-GGUF/Big-Q4_0.gguf', 300)
         library.store(locations, [dict(path=str(extra), kind='models', name='More')])
-        with patch.multiple(app, MODELS=self.h.models, LEGACY_MODELS=self.h.legacy, CONFIG=self.h.root / 'settings.json'):
+        with patch.multiple(app, MODELS=self.h.models, LEGACY_MODELS=[self.h.models, self.h.legacy], CONFIG=self.h.root / 'settings.json'):
             self.assertEqual(app.model_folders(), [self.h.models, self.h.legacy, extra])
             ctx = self.h.ctx(folders=app.model_folders(), delete_roots=app.model_folders())
             rows = {r['source']: r for g in library.inventory(ctx)['groups'] for r in g['entries']}

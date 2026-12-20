@@ -11,7 +11,8 @@
 # run config says otherwise.
 set -eu
 
-SRC="${STRATA_SOURCE:-$HOME/dev/Strata}"
+# The panel's lookup: STRATA_SOURCE, the AI home and earlier homes, ~/dev/Strata.
+SRC=$(python3 "$(dirname -- "$(readlink -f -- "$0")")/preferences.py" strata-source)
 ROOT="$SRC/terminal"
 
 if [ ! -d "$ROOT" ]; then

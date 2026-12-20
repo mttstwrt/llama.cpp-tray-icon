@@ -1,6 +1,5 @@
 #!/usr/bin/env python3
 """Shared local inference profiles, command recipes and desktop entry points."""
-import fcntl
 import http.client
 import json
 import os
@@ -18,18 +17,18 @@ import guidance
 import media
 import models as finder
 import library
+import preferences
 import storage
 
 HERE = Path(__file__).resolve().parent
 HOME = Path.home()
-CONFIG = Path(os.getenv('XDG_CONFIG_HOME') or HOME / '.config') / 'inference-panel/settings.json'
+CONFIG = preferences.CONFIG
 OPENCODE = CONFIG.parent.parent / 'opencode/opencode.json'
-# New installs go to the AI home; an existing checkout in the old place keeps working.
-SOURCE = Path(os.getenv('STRATA_SOURCE') or next(
-    (p for p in (storage.AI_HOME / 'Strata', HOME / 'dev/Strata') if (p / 'terminal').is_dir()),
-    storage.AI_HOME / 'Strata')).expanduser().absolute()
-MODELS = Path(os.getenv('INFERENCE_MODELS') or storage.AI_HOME / 'models').expanduser().absolute()
-LEGACY_MODELS = HOME / 'Models'
+# New installs go to the AI home; existing checkouts in earlier places keep working.
+SOURCE = preferences.strata_source()
+MODELS = preferences.models_folder()
+# Download folders still scanned: earlier AI homes' and the old ~/Models.
+LEGACY_MODELS = [*(home / 'models' for home in preferences.homes()), HOME / 'Models']
 DATA_HOME = Path(os.getenv('XDG_DATA_HOME') or HOME / '.local/share')
 CACHE = Path(os.getenv('XDG_CACHE_HOME') or HOME / '.cache')
 HUB = Path(os.getenv('HF_HUB_CACHE') or Path(os.getenv('HF_HOME') or CACHE / 'huggingface') / 'hub')
@@ -275,11 +274,11 @@ def strata_data():
 
 
 def legacy_models():
-    return [LEGACY_MODELS] if LEGACY_MODELS.is_dir() and LEGACY_MODELS.absolute() != MODELS else []
+    return list(dict.fromkeys(p.absolute() for p in LEGACY_MODELS if p.is_dir() and p.absolute() != MODELS))
 
 
 def model_folders():
-    """Folders of hf --local-dir downloads: the AI home's, the old ~/Models, and ones the user added."""
+    """Folders of hf --local-dir downloads: the chosen one, earlier ones, and ones the user added."""
     folders = [MODELS] + legacy_models()
     for folder in storage.user_model_folders(storage_paths()):
         if folder not in folders:
@@ -380,16 +379,12 @@ def profile(key, changes=None):
 
 
 def save(key, changes):
-    CONFIG.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    with (CONFIG.parent / '.lock').open('a') as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
+    def change(data):
         values = profile(key, changes)
         if key == 'strata' and values['model']:
             validate_memory(values, strata_values(local(values['model'], ['.json'])))
-        data = settings() | {key: values, 'selected': key}
-        with tempfile.NamedTemporaryFile(dir=CONFIG.parent, mode='w', delete=False) as out:
-            json.dump(data, out, indent=2)
-        os.replace(out.name, CONFIG)
+        return data | {key: values, 'selected': key}
+    preferences.write(change, CONFIG)
 
 
 def binary(key):
@@ -771,7 +766,7 @@ def storage_paths():
 def storage_context():
     services = [(k, s['name'], media.root(s)) for k, s in registry().items() if not s.get('host')]
     return library_context() | storage_paths() | dict(
-        home=storage.AI_HOME, panel=HERE, user_home=HOME, cache=CACHE, data_home=DATA_HOME,
+        home=preferences.ai_home(), panel=HERE, user_home=HOME, cache=CACHE, data_home=DATA_HOME,
         legacy_models=legacy_models(), services=services)
 
 
@@ -819,19 +814,14 @@ def model_count(spec):
                for path in (base / folder).rglob('*') if path.suffix.lower() in WEIGHTS and path.is_file())
 
 
-PAGES = ('home', 'chat', 'models', 'storage', 'image', '3d', 'voice', 'apps', 'backends')
+PAGES = ('home', 'chat', 'models', 'storage', 'image', '3d', 'voice', 'apps', 'backends', 'settings')
 
 
 def save_ui(data):
     if data.get('page') not in PAGES:
         raise ValueError('Unknown page')
-    CONFIG.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    with (CONFIG.parent / '.lock').open('a') as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
-        data = settings() | {'ui': {'page': data['page']}}
-        with tempfile.NamedTemporaryFile(dir=CONFIG.parent, mode='w', delete=False) as out:
-            json.dump(data, out, indent=2)
-        os.replace(out.name, CONFIG)
+    page = data['page']
+    preferences.write(lambda settings: settings | {'ui': {'page': page}}, CONFIG)
     return ''
 
 
@@ -864,8 +854,8 @@ def media_status():
     return result
 
 
-def terminal(args):
-    prefix = shlex.split(os.getenv('INFERENCE_TERMINAL', 'kitty --hold'))
+def terminal(args, choice=None):
+    prefix = preferences.terminal_prefix(choice)
     subprocess.Popen([*prefix, *args], start_new_session=True, stdout=subprocess.DEVNULL,
                      stderr=subprocess.DEVNULL)
 
@@ -889,6 +879,15 @@ def dispatch(action, key, data):
         return save_ui(data)
     if action == 'services-file':
         return services_file()
+    if action == 'preferences':
+        return preferences.overview()
+    if action == 'preferences-save':
+        return preferences.save(data)
+    if action == 'terminal-test':
+        # Try the page's unsaved choice; blank is Automatic. The variable still wins.
+        choice = None if os.getenv(preferences.ENV['terminal']) else str(data.get('terminal', '')).strip()
+        terminal(['sh', '-c', 'echo "The AI control panel runs reviewed commands in this window."'], choice)
+        return 'Opened a test terminal'
     if action == 'opencode-launch':
         message = configure_opencode(key)
         panel_tools.launch_app('opencode', terminal)

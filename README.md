@@ -6,6 +6,7 @@ engine, every image, 3D and voice service, and your AI apps. Start, stop or open
 a service from its card. Click a card for its page in the sidebar: **Chat**
 (local LLM engines), **Models**, **Storage**, **Image**, **3D**, **Voice** and **Apps**. **Backends** at the
 bottom installs and updates chat engines and shows a badge when updates exist.
+**Settings** below it chooses the AI home, the model download folder and the terminal.
 Escape returns to Home, then closes the panel. The panel reopens on the last page.
 
 ```sh
@@ -16,8 +17,30 @@ Escape returns to Home, then closes the panel. The panel reopens on the last pag
 
 The controller needs Python 3.9+ and a systemd user session. Install QuickShell
 (`qs`) for the graphical panel. Only the tray needs the Python and AppIndicator
-dependencies described below. Commands open in `kitty --hold` by default. Set
-`INFERENCE_TERMINAL` to another terminal prefix, e.g. `foot --hold`.
+dependencies described below. Reviewed commands open in a terminal: by default
+the one `$TERMINAL` names, else the first installed of kitty, foot, Alacritty,
+Konsole, WezTerm, Ghostty, GNOME Terminal, Xfce Terminal, `xdg-terminal-exec` and
+xterm. Choose another on **Settings**.
+
+## Settings
+
+**Settings** holds the choices that depend on this PC. Each one can also come
+from an environment variable, which wins; the page then shows it locked.
+
+| Setting | Default | Variable |
+| --- | --- | --- |
+| **AI home**: new services, a new Strata checkout and model downloads | The folder that holds this checkout | `INFERENCE_HOME` |
+| **Model downloads** | `<AI home>/models` | `INFERENCE_MODELS` |
+| **Terminal** for reviewed commands | Automatic, as above | `INFERENCE_TERMINAL` |
+
+Changing the AI home moves nothing. The panel remembers earlier homes and keeps
+finding the services, Strata checkouts and model downloads in them; the page
+lists them. A custom terminal is a command prefix such as `foot --hold`; the
+reviewed command is added after it, so keep the window open with the
+terminal's hold option. **Try** opens a test window with the choice on screen,
+saved or not. Choices are stored under `preferences` in
+`~/.config/inference-panel/settings.json` and apply from the next action.
+Restart the tray to use them there.
 
 ## ML4W, Hyprland and QuickShell
 
@@ -361,13 +384,13 @@ so scattered folders can be found and managed from one page. It is a catalog:
 nothing is moved. Each location shows its size, when it was last measured and
 whether it is **In AI home** or **Elsewhere**.
 
-The **AI home** is the folder that holds this checkout (`~/Tools/ai-tools`
-here; override with `INFERENCE_HOME`). New installs and downloads go there:
+The **AI home** is chosen on **Settings** (by default the folder that holds
+this checkout). New installs and downloads go there:
 image, 3D and voice services into `<AI home>/<Service>`, Hugging Face
 downloads into `<AI home>/models`, and a new Strata checkout into
 `<AI home>/Strata`. Existing installs keep working where they are: the panel
-still uses `~/dev/Strata` when that checkout exists, and still scans
-`~/Models`. The Hugging Face cache stays in `~/.cache/huggingface`.
+still uses `~/dev/Strata` when that checkout exists, still scans
+`~/Models`, and still finds what is in an earlier AI home. The Hugging Face cache stays in `~/.cache/huggingface`.
 
 The page finds by itself:
 
@@ -422,7 +445,7 @@ finishes. The panel never downloads weights just to check fit.
   compare weight sizes with 80% of available RAM and the most free VRAM on
   one NVIDIA GPU. They exclude context, runtime overhead and architecture
   checks. Existing services reduce the reported free memory. Downloads go
-  under `<AI home>/models` (override with `INFERENCE_MODELS`). Browse also
+  under the model download folder chosen on **Settings**. Browse also
   scans `~/Models`, model folders added on **Storage**, and the llama.cpp and
   Hugging Face caches.
 - **[Strata](https://github.com/Niko1221/Strata)** uses `<AI home>/Strata`,
@@ -474,7 +497,7 @@ longer goes straight from `offline` to whatever state comes first.
 ## Quick start
 
 ```sh
-git clone git@github.com:mttstwrt/llama.cpp-tray-icon.git && cd llama-tray
+git clone https://github.com/mttstwrt/llama.cpp-tray-icon.git && cd llama.cpp-tray-icon
 ./setup.sh            # choose backend, autostart, start-server default
 ./tray.py --start     # or: ./llama-start.sh for the llama backend
 ```
@@ -590,8 +613,11 @@ started through its tools).
   `TRAY_HOST` / `TRAY_PORT` override everything.
 - `STRATA_SOURCE` — where the Strata checkout is (default `<AI home>/Strata`,
   or `~/dev/Strata` when that exists).
-- `INFERENCE_HOME` — the AI home for new installs and downloads (default: the
-  folder that holds this checkout).
+- `INFERENCE_HOME`, `INFERENCE_MODELS`, `INFERENCE_TERMINAL` — override the
+  AI home, model download folder and terminal chosen on **Settings**.
+- `llama-start.sh` binds the router to `127.0.0.1`. Set `LLAMA_ARG_HOST=0.0.0.0`
+  (for example in `~/.config/environment.d/`) to reach it from other machines;
+  with no `--api-key`, limit the port with a firewall.
 - llama backend: `SERVE_ARGS`, `MCP_CONFIG` and `POLL_SECONDS` live at the top
   of `backend_llama.py`. `--models-max 1` keeps one model resident at a time;
   the MCP config is passed only if the file exists. Models themselves are

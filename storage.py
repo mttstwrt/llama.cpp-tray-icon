@@ -6,8 +6,7 @@ suggests cleanups: stale partial downloads and exact duplicate model files.
 Like model deletion, the panel sends only a location or suggestion id; the
 command is rebuilt here from a fresh scan, previewed, and run in a terminal.
 
-New installs and downloads default to the AI home (``INFERENCE_HOME``, by
-default the folder that holds this checkout).
+New installs and downloads default to the AI home (see preferences.py).
 """
 from concurrent.futures import ThreadPoolExecutor
 import fcntl
@@ -24,8 +23,6 @@ import time
 
 import library
 
-HERE = Path(__file__).resolve().parent
-AI_HOME = Path(os.getenv('INFERENCE_HOME') or HERE.parent).expanduser().absolute()
 KINDS = {'models': 'Models & downloads', 'engine': 'Engines & apps', 'cache': 'Package caches'}
 DUPLICATE_MIN = 256 * 2**20
 REFLINK_FS = ('btrfs', 'xfs')
