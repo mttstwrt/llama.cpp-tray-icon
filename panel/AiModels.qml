@@ -33,6 +33,10 @@ ColumnLayout {
                 segments: page.disk ? [{name: "Models", value: Math.min(page.lib.total || 0, page.disk.used) / 1e9}] : []
             }
             AiText {
+                // Fill and elide: a layout item without fillWidth keeps its full text width as a
+                // minimum, and a long disk path then widened every page of the panel.
+                Layout.fillWidth: true
+                elide: Text.ElideMiddle
                 muted: true
                 font.pixelSize: 12
                 text: !page.lib.groups ? (page.ui.busy ? "Reading model folders…" : "")
