@@ -15,6 +15,8 @@ import re
 import shlex
 import shutil
 
+import storage
+
 HERE = Path(__file__).resolve().parent
 KINDS = {'image': 'Image', '3d': '3D', 'conversation': 'Conversation', 'tts': 'Text-to-speech'}
 ID = re.compile(r'[a-z][a-z0-9-]{0,31}')
@@ -156,7 +158,7 @@ def services(reserved=()):
 
 def root(spec):
     path = Path(os.getenv(spec.get('env', '')) or spec['source']).expanduser()
-    return (path if path.is_absolute() else HERE.parent / path).absolute()
+    return (path if path.is_absolute() else storage.AI_HOME / path).absolute()
 
 
 def python(folder):

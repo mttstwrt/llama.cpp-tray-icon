@@ -18,13 +18,19 @@ import guidance
 import media
 import models as finder
 import library
+import storage
 
 HERE = Path(__file__).resolve().parent
 HOME = Path.home()
 CONFIG = Path(os.getenv('XDG_CONFIG_HOME') or HOME / '.config') / 'inference-panel/settings.json'
 OPENCODE = CONFIG.parent.parent / 'opencode/opencode.json'
-SOURCE = Path(os.getenv('STRATA_SOURCE') or HOME / 'dev/Strata').expanduser().absolute()
-MODELS = Path(os.getenv('INFERENCE_MODELS') or HOME / 'Models').expanduser().absolute()
+# New installs go to the AI home; an existing checkout in the old place keeps working.
+SOURCE = Path(os.getenv('STRATA_SOURCE') or next(
+    (p for p in (storage.AI_HOME / 'Strata', HOME / 'dev/Strata') if (p / 'terminal').is_dir()),
+    storage.AI_HOME / 'Strata')).expanduser().absolute()
+MODELS = Path(os.getenv('INFERENCE_MODELS') or storage.AI_HOME / 'models').expanduser().absolute()
+LEGACY_MODELS = HOME / 'Models'
+DATA_HOME = Path(os.getenv('XDG_DATA_HOME') or HOME / '.local/share')
 CACHE = Path(os.getenv('XDG_CACHE_HOME') or HOME / '.cache')
 HUB = Path(os.getenv('HF_HUB_CACHE') or Path(os.getenv('HF_HOME') or CACHE / 'huggingface') / 'hub')
 NAMES = {'llama': 'llama.cpp', 'strata': 'Strata', 'muse': 'Muse'}
@@ -263,6 +269,19 @@ def strata_data():
     return Path(os.getenv('STRATA_DATA_DIR') or SOURCE.parent / 'Strata-data')
 
 
+def legacy_models():
+    return [LEGACY_MODELS] if LEGACY_MODELS.is_dir() and LEGACY_MODELS.absolute() != MODELS else []
+
+
+def model_folders():
+    """Folders of hf --local-dir downloads: the AI home's, the old ~/Models, and ones the user added."""
+    folders = [MODELS] + legacy_models()
+    for folder in storage.user_model_folders(storage_paths()):
+        if folder not in folders:
+            folders.append(folder)
+    return folders
+
+
 def strata_files():
     """Names of the model files already in Strata's data folder."""
     data = strata_data() / 'models'
@@ -298,7 +317,7 @@ def models(key):
     if key == 'strata':
         files = (SOURCE / 'terminal').glob('strata-*.json')
         return sorted(str(p) for p in files if 'shared-settings' not in p.name)
-    roots = [MODELS, CACHE / 'llama.cpp', HUB]
+    roots = model_folders() + [CACHE / 'llama.cpp', HUB]
     found = set()
     for root in roots:
         for ext in (['gguf'] if key == 'llama' else ['pte', 'ptn']):
@@ -696,13 +715,25 @@ def journal(key):
 def library_context():
     hosts = [(k, s['name'], media.root(s) / 'models', s.get('models', [])) for k, s in registry().items()
              if s.get('models') and not s.get('host')]
-    return dict(models=MODELS, hub=HUB, llama_cache=CACHE / 'llama.cpp',
+    folders = model_folders()
+    return dict(models=MODELS, folders=folders, hub=HUB, llama_cache=CACHE / 'llama.cpp',
                 strata_source=SOURCE if (SOURCE / 'terminal').is_dir() else None, strata_data=strata_data(),
                 media=hosts, profiles={k: profile(k).get('model', '') for k in NAMES},
                 running={k: status(k)['owned'] for k in NAMES}, state=MODEL_STATE,
                 updates=CACHE / 'inference-panel/model-updates.json', journal=journal,
-                delete_roots=[MODELS, HUB, CACHE / 'llama.cpp', strata_data(), SOURCE / 'terminal']
+                delete_roots=[*folders, HUB, CACHE / 'llama.cpp', strata_data(), SOURCE / 'terminal']
                 + [root for _, _, root, _ in hosts])
+
+
+def storage_paths():
+    return dict(locations=CONFIG.parent / 'locations.json', state_dir=CACHE / 'inference-panel')
+
+
+def storage_context():
+    services = [(k, s['name'], media.root(s)) for k, s in registry().items() if not s.get('host')]
+    return library_context() | storage_paths() | dict(
+        home=storage.AI_HOME, panel=HERE, user_home=HOME, cache=CACHE, data_home=DATA_HOME,
+        legacy_models=legacy_models(), services=services)
 
 
 def model_recipe(kind, entry):
@@ -720,7 +751,7 @@ def model_recipe(kind, entry):
         raise ValueError('No file pattern recorded for this model.')
     args = ['hf', 'download', row['source'], '--include', pattern]
     if row.get('kind') == 'folder':
-        args += ['--local-dir', str(MODELS.joinpath(*row['source'].split('/')))]
+        args += ['--local-dir', row.get('local_dir') or str(MODELS.joinpath(*row['source'].split('/')))]
     return args
 
 
@@ -749,7 +780,7 @@ def model_count(spec):
                for path in (base / folder).rglob('*') if path.suffix.lower() in WEIGHTS and path.is_file())
 
 
-PAGES = ('home', 'chat', 'models', 'image', '3d', 'voice', 'apps', 'backends')
+PAGES = ('home', 'chat', 'models', 'storage', 'image', '3d', 'voice', 'apps', 'backends')
 
 
 def save_ui(data):
@@ -848,6 +879,14 @@ def dispatch(action, key, data):
         return f'{found} update{"s" * (found != 1)} available' if found else 'All checked models are current'
     if action == 'catalog':
         return catalog()
+    if action == 'storage':
+        return storage.overview(storage_context())
+    if action == 'storage-scan':
+        return storage.scan(storage_context())
+    if action == 'location-add':
+        return storage.add_location(storage_context(), data.get('path', ''), data.get('kind', ''), data.get('name', ''))
+    if action == 'location-remove':
+        return storage.remove_location(storage_context(), str(data.get('id', '')))
     if action == 'status':
         return snapshot() | media_status()
     if action == 'save':
@@ -866,6 +905,8 @@ def dispatch(action, key, data):
             raise ValueError('Stop the server before updating and check that its port is free.')
         if kind in ('delete', 'model-update'):
             args = model_recipe(kind, str(data.get('name', '')))
+        elif kind in ('clean', 'cleanup'):
+            args = storage.recipe(storage_context(), kind, str(data.get('name', '')))
         else:
             args = recipe(key, kind, data.get('name', ''), data.get('variant', ''), data.get('folder', ''),
                           {k: data[k] for k in ('ple', 'drafter') if data.get(k)})

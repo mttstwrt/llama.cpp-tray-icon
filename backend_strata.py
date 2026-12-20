@@ -17,7 +17,7 @@ Strata is monitored over the same loopback HTTP the tray already speaks:
 
 The control plane - the model catalog, one-click install, switching models and
 a clean tracked stop - is Strata's own `strata_mcp.py`, imported in-process
-from a source checkout (STRATA_SOURCE, default ~/dev/Strata; the checkout's
+from a source checkout (STRATA_SOURCE, default <AI home>/Strata or ~/dev/Strata; the checkout's
 `terminal/` folder is what Strata() gets). It is loaded lazily: with no
 checkout the tray still polls, shows status and can start/stop a server via
 strata-start.sh, but the install/switch menus explain what is missing. The
@@ -48,7 +48,12 @@ ICON_NAME = "strata-tray"
 # Where the Strata source checkout is: STRATA_SOURCE points at the checkout
 # root; the Terminal part (serve/, tools/, setup.py, the run configs) is its
 # `terminal/` folder.
-STRATA_SOURCE = Path(os.environ.get("STRATA_SOURCE") or Path.home() / "dev" / "Strata")
+# New installs go to the AI home (INFERENCE_HOME, by default the folder that
+# holds this checkout); an existing checkout in ~/dev/Strata keeps working.
+_AI_HOME = Path(os.environ.get("INFERENCE_HOME") or Path(__file__).resolve().parent.parent).expanduser()
+STRATA_SOURCE = Path(os.environ.get("STRATA_SOURCE") or next(
+    (p for p in (_AI_HOME / "Strata", Path.home() / "dev" / "Strata") if (p / "terminal").is_dir()),
+    _AI_HOME / "Strata"))
 ROOT = STRATA_SOURCE / "terminal"
 MCP_FILE = ROOT / "tools" / "strata_mcp.py"
 

@@ -13,7 +13,7 @@ class Recipes(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
         override = patch.multiple(app, SOURCE=self.root, CONFIG=self.root / 'settings.json',
-                                  MODELS=self.root, HUB=self.root / 'hub')
+                                  MODELS=self.root, HUB=self.root / 'hub', LEGACY_MODELS=self.root / 'old-models')
         override.start()
         self.addCleanup(override.stop)
 

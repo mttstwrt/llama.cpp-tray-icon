@@ -138,7 +138,7 @@ def scan_folder(root, kind='folder'):
                      and not re.search(r'mmproj|mtp|dflash', f.name, re.I)]
             repo = f'{org.name}/{repo_dir.name}'
             for row in gguf_entries(files, repo_dir, repo, local_revision(repo_dir, files), kind):
-                rows.append(row)
+                rows.append(row | dict(local_dir=str(repo_dir)))
     return rows
 
 
@@ -152,12 +152,23 @@ def local_revision(repo_dir, files):
     return ''
 
 
+def done_hash(path):
+    """The SHA-256 Strata wrote beside a finished download (<file>.done: "sha256 <hex>")."""
+    try:
+        match = re.match(r'sha256\s+([0-9a-f]{64})\s*$', Path(f'{path}.done').read_text())
+    except (OSError, UnicodeDecodeError):
+        return ''
+    return match[1] if match else ''
+
+
 def local_hash(path):
     """The SHA-256 Hugging Face lists for an LFS file, as the download left it on disk."""
     path = Path(path)
     links = chain(path)
     if len(links) > 1 and re.fullmatch(r'[0-9a-f]{64}', links[1].name):
         return links[1].name  # hub cache: snapshots/<rev>/<file> -> blobs/<sha256>
+    if done_hash(path):
+        return done_hash(path)
     for parent in path.parents:
         meta = parent / '.cache/huggingface/download' / (str(path.relative_to(parent)) + '.metadata')
         if meta.is_file():
@@ -300,7 +311,9 @@ def record_worked(state, model):
 
 def inventory(ctx):
     rows = (scan_strata(ctx['strata_source'], ctx['strata_data']) if ctx.get('strata_source') else [])
-    rows += scan_folder(ctx['models']) + scan_folder(ctx['llama_cache'], 'cache') + scan_hub(ctx['hub'])
+    for folder in ctx.get('folders') or [ctx['models']]:
+        rows += scan_folder(folder)
+    rows += scan_folder(ctx['llama_cache'], 'cache') + scan_hub(ctx['hub'])
     rows += scan_media(ctx.get('media', []))
     owners = {}
     for row in rows:

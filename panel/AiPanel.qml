@@ -25,6 +25,7 @@ Rectangle {
         {id: "home", label: "Home", glyph: "space_dashboard"},
         {id: "chat", label: "Chat", glyph: "chat"},
         {id: "models", label: "Models", glyph: "inventory_2"},
+        {id: "storage", label: "Storage", glyph: "storage"},
         {id: "image", label: "Image", glyph: "image", kinds: ["image"]},
         {id: "3d", label: "3D", glyph: "view_in_ar", kinds: ["3d"]},
         {id: "voice", label: "Voice", glyph: "graphic_eq", kinds: ["conversation", "tts"]},
@@ -34,6 +35,7 @@ Rectangle {
         home: "Click a card for details. Start uses each service's saved settings.",
         chat: "Save keeps your edits. Start or restart applies them together.",
         models: "Sizes count each shared file once. Delete keeps files another model uses.",
+        storage: "Nothing moves. Cleanups run in a terminal after you review the command.",
         image: "Services bind to 127.0.0.1. Refresh after a setup terminal finishes.",
         "3d": "Stop the host before installing add-ons. Refresh after setup.",
         voice: "Services bind to 127.0.0.1. Refresh after a setup terminal finishes.",
@@ -53,6 +55,8 @@ Rectangle {
     property var suggestions: ({rows: [], note: ""})
     property var found: ({})
     property var library: ({})
+    property var storage: ({})
+    property string storageNote
     property string afterJob
     property string confirmNote
     readonly property bool busy: job.running
@@ -82,6 +86,29 @@ Rectangle {
         message = ""
         remember.restart()
         if (name === "models") loadLibrary()
+        if (name === "storage") loadStorage()
+    }
+    function loadStorage() {
+        if (job.running) afterJob = "storage"
+        else request("storage")
+    }
+    function scanStorage() { request("storage-scan") }
+    function openLocations() {
+        locationPath.text = ""
+        locationName.text = ""
+        locations.kind = "models"
+        locations.open()
+    }
+    function removeLocation(row) { request("location-remove", {id: row.id}) }
+    function reviewCleanup(item) {
+        confirmNote = item.detail + (item.size > 0 ? " Frees " + gb(item.size) + "." : "")
+        pending = {kind: "cleanup", name: item.id, danger: item.action === "delete"}
+        request("preview", pending, key)
+    }
+    function reviewClean(row) {
+        confirmNote = row.name + ": " + row.note + (row.size ? " Uses " + gb(row.size) + " now." : "")
+        pending = {kind: "clean", name: row.id, danger: true}
+        request("preview", pending, key)
     }
     function loadLibrary() {
         if (job.running) afterJob = "library"
@@ -268,12 +295,12 @@ Rectangle {
             refresh()
             delay.restart()
             forceActiveFocus()
-        } else { tokens.close(); picker.close(); confirm.close(); choices.close(); pull.close(); finderSheet.close() }
+        } else { tokens.close(); picker.close(); confirm.close(); choices.close(); pull.close(); finderSheet.close(); locations.close() }
     }
     Shortcut {
         sequence: "Escape"
         enabled: win.visible && !tokens.visible && !confirm.visible && !picker.visible && !choices.visible && !pull.visible
-            && !finderSheet.visible
+            && !finderSheet.visible && !locations.visible
         onActivated: win.page === "home" ? win.dismissed() : win.go("home")
     }
     Timer { interval: 3500; running: win.visible; repeat: true; onTriggered: win.refresh() }
@@ -323,10 +350,17 @@ Rectangle {
                     if (first && win.pages.concat([{id: "backends"}]).some(p => p.id === result.page)) win.page = result.page
                     win.checkUpdates()
                     if (first && win.page === "models") win.afterJob = "library"
+                    if (first && win.page === "storage") win.afterJob = "storage"
                 } else if (win.operation === "resolve") {
                     win.found = result
                 } else if (win.operation === "library") {
                     win.library = result
+                } else if (win.operation === "storage") {
+                    win.storage = result
+                    if (win.storageNote) { win.message = win.storageNote; win.storageNote = "" }
+                } else if (["storage-scan", "location-add", "location-remove"].includes(win.operation)) {
+                    win.storageNote = result
+                    win.afterJob = "storage"
                 } else if (win.operation === "model-updates") {
                     win.message = result
                     win.afterJob = "library"
@@ -390,7 +424,11 @@ Rectangle {
             AiAction {
                 glyph: "refresh"; fallback: "⟳"; quiet: true; tip: "Refresh"
                 enabled: !job.running
-                onClicked: { win.request("catalog"); win.refresh(); if (win.page === "models") win.afterJob = "library" }
+                onClicked: {
+                    win.request("catalog"); win.refresh()
+                    if (win.page === "models") win.afterJob = "library"
+                    if (win.page === "storage") win.afterJob = "storage"
+                }
             }
             AiAction { glyph: "close"; fallback: "×"; quiet: true; tip: "Hide panel"; onClicked: win.dismissed() }
         }
@@ -437,6 +475,7 @@ Rectangle {
                 AiHome { ui: win }
                 AiChat { ui: win }
                 AiModels { ui: win }
+                AiStorage { ui: win }
                 AiServices { ui: win; kinds: ["image"] }
                 AiServices { ui: win; kinds: ["3d"] }
                 AiServices { ui: win; kinds: ["conversation", "tts"] }
@@ -678,7 +717,7 @@ Rectangle {
                 visible: win.confirmNote !== ""
                 Layout.fillWidth: true
                 wrapMode: Text.WordWrap
-                color: win.pending && win.pending.kind === "delete" ? AiStyle.danger : AiStyle.ink
+                color: win.pending && (win.pending.kind === "delete" || win.pending.danger) ? AiStyle.danger : AiStyle.ink
                 text: win.confirmNote
             }
             AiText { muted: true; text: "This runs in a terminal so you can watch it. Refresh when it finishes." }
@@ -698,6 +737,49 @@ Rectangle {
                 AiAction {
                     text: "Run in terminal"; glyph: "play_arrow"; active: true
                     onClicked: { confirm.close(); pull.close(); finderSheet.close(); win.request("run", win.pending, win.targetKey) }
+                }
+            }
+        }
+    }
+    Sheet {
+        id: locations
+        height: 390
+        property string kind: "models"
+        ColumnLayout {
+            anchors.fill: parent
+            spacing: 8
+            Title { text: "Add a location" }
+            AiText {
+                Layout.fillWidth: true; muted: true; wrapMode: Text.WordWrap
+                text: "List a folder the panel does not find by itself. Nothing is moved; Remove takes it off the list again."
+            }
+            AiText { muted: true; text: "Folder" }
+            AiField { id: locationPath; placeholderText: "/home/you/AI/something or ~/AI/something"; Accessible.name: "Folder" }
+            AiText { muted: true; text: "Name (optional)" }
+            AiField { id: locationName; placeholderText: "Defaults to the folder name"; Accessible.name: "Name" }
+            AiSegmented {
+                Layout.fillWidth: true
+                name: "Kind"
+                options: ["models", "engine", "cache"]
+                labels: ({models: "Models & downloads", engine: "Engine or app", cache: "Cache"})
+                value: locations.kind
+                onPicked: value => locations.kind = value
+            }
+            AiText {
+                Layout.fillWidth: true; muted: true; font.pixelSize: 12; wrapMode: Text.WordWrap
+                text: locations.kind === "models" ? "GGUF files in <org>/<repo> folders inside it also appear on the Models page." : ""
+            }
+            Item { Layout.fillHeight: true }
+            RowLayout {
+                Item { Layout.fillWidth: true }
+                AiAction { text: "Cancel"; quiet: true; onClicked: locations.close() }
+                AiAction {
+                    text: "Add"; active: true
+                    enabled: locationPath.text.trim() !== ""
+                    onClicked: {
+                        locations.close()
+                        win.request("location-add", {path: locationPath.text.trim(), name: locationName.text.trim(), kind: locations.kind})
+                    }
                 }
             }
         }

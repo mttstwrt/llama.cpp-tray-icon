@@ -4,7 +4,7 @@ Open the same QuickShell panel from your top bar, keyboard, application launcher
 or system tray. **Home** shows GPU memory by service and a card for the chat
 engine, every image, 3D and voice service, and your AI apps. Start, stop or open
 a service from its card. Click a card for its page in the sidebar: **Chat**
-(local LLM engines), **Image**, **3D**, **Voice** and **Apps**. **Backends** at the
+(local LLM engines), **Models**, **Storage**, **Image**, **3D**, **Voice** and **Apps**. **Backends** at the
 bottom installs and updates chat engines and shows a badge when updates exist.
 Escape returns to Home, then closes the panel. The panel reopens on the last page.
 
@@ -298,7 +298,9 @@ the disk's free space on top. It reads:
 - GGUF quants and Muse checkpoints in the Hugging Face cache, one entry per
   complete quant (shards together) or per Muse variant, plus the repository's
   other files and unfinished downloads;
-- GGUF quants under `~/Models/<org>/<repo>` (from `hf download --local-dir`);
+- GGUF quants under `<org>/<repo>` folders from `hf download --local-dir`: the
+  AI home's `models/`, the older `~/Models`, and model folders you add on
+  **Storage**;
 - weights in the model folders of image and 3D hosts such as ComfyUI.
 
 Hugging Face caches link one real file from several places, and Strata
@@ -326,6 +328,61 @@ the base model behind each download confirmed in **Add model** (used for
 grouping) and when each model last reached Listening. Update results are
 cached in `~/.cache/inference-panel/model-updates.json`.
 
+## Storage page
+
+**Storage** lists every place AI engines, models and caches live on this PC,
+so scattered folders can be found and managed from one page. It is a catalog:
+nothing is moved. Each location shows its size, when it was last measured and
+whether it is **In AI home** or **Elsewhere**.
+
+The **AI home** is the folder that holds this checkout (`~/Tools/ai-tools`
+here; override with `INFERENCE_HOME`). New installs and downloads go there:
+image, 3D and voice services into `<AI home>/<Service>`, Hugging Face
+downloads into `<AI home>/models`, and a new Strata checkout into
+`<AI home>/Strata`. Existing installs keep working where they are: the panel
+still uses `~/dev/Strata` when that checkout exists, and still scans
+`~/Models`. The Hugging Face cache stays in `~/.cache/huggingface`.
+
+The page finds by itself:
+
+- **Models & downloads**: the Hugging Face cache, model download folders,
+  the llama.cpp cache, Strata's data folder and each service's `models/`.
+- **Engines & apps**: Strata checkouts (the one in use and others beside
+  it), image, 3D and voice services, Strata's engine components, Hermes, the
+  Muse CLI, and any other folder directly inside the AI home.
+- **Package caches**: pip, uv and Triton.
+
+**Add location** lists another folder: paste an absolute path and choose a
+kind. A *Models & downloads* folder is also scanned on the **Models** page.
+A location cannot be your whole home folder or overlap one already listed.
+The list is saved in `~/.config/inference-panel/locations.json`. Remove takes
+a folder off the list and never touches its files.
+
+**Scan** measures every location with `du` and looks for duplicate model
+files. A scan takes about half a minute on a few hundred gigabytes. Sizes are
+cached in `~/.cache/inference-panel/storage.json`, and file hashes in
+`hashes.json` beside it, so files that have not changed are not read again.
+
+**Cleanup** suggests what can go. Every action previews a command and runs it
+in a terminal only after you confirm:
+
+- **Unfinished downloads**: Hugging Face partial files (`.incomplete`,
+  `.downloadInProgress`) and `.part` files from service weight downloads,
+  untouched for an hour or more. *Leftover* means the finished file is
+  already there.
+- **Duplicates**: model files of 256 MiB or more with identical contents,
+  stored more than once (found by size, then SHA-256; Strata's `.done` and
+  Hugging Face's download metadata supply known hashes). A copy that is
+  inside something a model, pack or saved profile uses is never deleted:
+  **Store once** replaces it with a btrfs or XFS reflink of the kept copy, so
+  both paths keep working and the data is stored once. A copy nothing uses
+  can be deleted. Both commands compare the files byte for byte (`cmp`)
+  first and change nothing if they differ. A running server that uses the
+  file blocks the change. Reflinked copies still show their full size in
+  `du`; the free space on the disk is what grows.
+- **Package caches**: **Clean** runs `pip cache purge`, `uv cache prune`
+  (removes only entries nothing uses) or removes Triton's kernel cache.
+
 ## Installing engines and models
 
 The built-in setup recipes target Arch/CachyOS with NVIDIA CUDA. Review a
@@ -339,10 +396,12 @@ finishes. The panel never downloads weights just to check fit.
   compare weight sizes with 80% of available RAM and the most free VRAM on
   one NVIDIA GPU. They exclude context, runtime overhead and architecture
   checks. Existing services reduce the reported free memory. Downloads go
-  under `~/Models` (override with `INFERENCE_MODELS`). Browse also scans the
-  llama.cpp and Hugging Face caches.
-- **[Strata](https://github.com/Niko1221/Strata)** uses `~/dev/Strata`
-  (override with `STRATA_SOURCE`). Install clones it. Refresh and run Setup
+  under `<AI home>/models` (override with `INFERENCE_MODELS`). Browse also
+  scans `~/Models`, model folders added on **Storage**, and the llama.cpp and
+  Hugging Face caches.
+- **[Strata](https://github.com/Niko1221/Strata)** uses `<AI home>/Strata`,
+  or `~/dev/Strata` when that checkout exists (override with
+  `STRATA_SOURCE`). Install clones it. Refresh and run Setup
   for dependencies. **Catalog** reads Strata's own hardware recommendations
   and fills family and size. Uninstall moves the checkout beside itself with
   a `.disabled` suffix. Rename it back to restore it.
@@ -410,7 +469,8 @@ a second.
 - For the **llama** backend: **llama.cpp** built with the `llama` CLI, on your
   `PATH`. Check with `llama serve --help`.
 - For the **Strata** backend: a Strata **source checkout** (the tray imports
-  its own `strata_mcp.py` from it — default `~/dev/Strata`, override with
+  its own `strata_mcp.py` from it — default `<AI home>/Strata` or
+  `~/dev/Strata`, override with
   `STRATA_SOURCE`). Without a checkout the tray still shows status and can
   start/stop a server via `strata-start.sh`, but the install/switch menus say
   what is missing. Strata's own setup instructions apply to the checkout.
@@ -502,7 +562,10 @@ started through its tools).
   The port falls back to `LLAMA_ARG_PORT` / `STRATA_PORT`, which the tray
   inherits from whatever started the server, so one setting covers both.
   `TRAY_HOST` / `TRAY_PORT` override everything.
-- `STRATA_SOURCE` — where the Strata checkout is (default `~/dev/Strata`).
+- `STRATA_SOURCE` — where the Strata checkout is (default `<AI home>/Strata`,
+  or `~/dev/Strata` when that exists).
+- `INFERENCE_HOME` — the AI home for new installs and downloads (default: the
+  folder that holds this checkout).
 - llama backend: `SERVE_ARGS`, `MCP_CONFIG` and `POLL_SECONDS` live at the top
   of `backend_llama.py`. `--models-max 1` keeps one model resident at a time;
   the MCP config is passed only if the file exists. Models themselves are
