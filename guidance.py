@@ -19,11 +19,26 @@ INDEXER = 1280
 GDN_STATE = 30 * 32 * 128 * 128 * 4
 WORK = 1.5
 VISION_GPU = 1.2
+# Beside the draft layer's own file: the draft head over its vocabulary and the
+# verify windows' buffers (170 + 73 MiB in the engine log of 2026-12-20).
+DRAFT_BUFFERS = 0.25
+# --expert-cache auto sizes the cache after the reserve and keeps 256 MiB for
+# what is allocated after it (the log's "expert cache auto" line).
+CACHE_MARGIN = 0.25
 CONTEXTS = [8192, 16384, 32768, 65536, 131072, 262144, 524288, 1048576]
 # Strata measured that K/V cells in VRAM barely change speed (4K to 64K
 # resident within 3% at 64K context) while experts in VRAM do, so the
 # automatic plan keeps a modest resident window and spends VRAM on experts.
 RESIDENT_CHOICES = (32768, 16384, 8192)
+# Host RAM the engine and its server hold beyond the parts the config names:
+# page-locked transfer buffers, staging and the CUDA context. Measured, not
+# derived: Qwen4-35B-A3B IQ3_XXS at 256K on a 24 GB card (2026-12-20) held
+# 4.7 GiB beside the full expert copy and 7.6 GiB with --resident-experts.
+# The plan's "running now" mark shows when a launch drifts from these.
+HOST_WORK = {'pinned': 4.7, 'resident': 7.6, 'budget': 7.6, 'mmap': 7.6}
+# Where Strata reads the PLE (n-gram) table: unbuffered from the SSD unless
+# --ple-io says otherwise (docs/DETAILS.md, --ple-io).
+PLE_IO = ('direct', 'ram', 'mmap')
 
 
 def gguf_fields(path):
@@ -61,6 +76,60 @@ def gguf_fields(path):
     return fields
 
 
+def gguf_tensor_bytes(path, names):
+    """Bytes of the named tensors of one GGUF v2/v3 file, from the gaps between
+    tensor offsets. Reads only the header; names it does not hold are left out."""
+    sizes = (1, 1, 2, 2, 4, 4, 4, 1, 0, 0, 8, 8, 8)
+    with path.open('rb') as f:
+        def number(fmt):
+            return struct.unpack('<' + fmt, f.read(struct.calcsize('<' + fmt)))[0]
+
+        def string():
+            length = number('Q')
+            if length > 1 << 20:
+                raise ValueError('Oversized string')
+            return f.read(length).decode('utf-8', 'replace')
+
+        if f.read(4) != b'GGUF' or number('I') not in (2, 3):
+            return {}
+        count, keys = number('Q'), number('Q')
+        if count > 1 << 16 or keys > 1 << 16:
+            raise ValueError('Oversized header')
+        alignment = 32
+        for _ in range(keys):
+            name, kind = string(), number('I')
+            if kind == 8:
+                string()
+            elif kind == 9:
+                item, items = number('I'), number('Q')
+                if item == 8:
+                    for _ in range(items):
+                        f.seek(number('Q'), 1)
+                elif item < 13 and sizes[item]:
+                    f.seek(items * sizes[item], 1)
+                else:
+                    raise ValueError('Unsupported array')
+            elif kind < 13 and sizes[kind]:
+                value = number('BbHhIif?' [kind] if kind < 8 else {10: 'Q', 11: 'q', 12: 'd'}[kind])
+                if name == 'general.alignment':
+                    alignment = value
+            else:
+                raise ValueError('Unsupported value')
+            if f.tell() > 64 << 20:
+                raise ValueError('Oversized header')
+        tensors = []
+        for _ in range(count):
+            name = string()
+            f.seek(number('I') * 8, 1)
+            number('I')
+            tensors.append((number('Q'), name))
+        start = (f.tell() + alignment - 1) // alignment * alignment
+        end = path.stat().st_size - start
+    tensors.sort()
+    ends = [offset for offset, _ in tensors[1:]] + [end]
+    return {name: stop - offset for (offset, name), stop in zip(tensors, ends) if name in names}
+
+
 def weight_size(path):
     split = re.search(r'-00001-of-(\d{5})\.gguf$', path.name)
     if not split:
@@ -89,8 +158,11 @@ def short(n):
     return f'{n // 1024}K' if n >= 1024 else str(n)
 
 
-def part(name, value):
-    return dict(name=name, value=round(max(0.0, value), 2))
+def part(name, value, tip='', **extra):
+    """One named share of a tier. `tip` says where the number comes from; `dim`
+    marks memory that duplicates another tier or is kept free, `kind` 'stays'
+    an SSD file the engine reads a little of without caching it."""
+    return dict(name=name, value=round(max(0.0, value), 2), tip=tip, **extra)
 
 
 def verdict(gpu_short, ram_short, ssd, detail=''):
@@ -125,20 +197,30 @@ def strata_model(cfg, p):
         total += experts  # the pack holds the experts outside the trunk
     exact = experts is not None
     experts = experts if exact else int(total * 0.8)  # MoE trunks are mostly experts
+    # Strata keeps the token embedding in host memory the card reads directly.
+    try:
+        embed = gguf_tensor_bytes(trunk, {'token_embd.weight'}).get('token_embd.weight', 0)
+    except (OSError, ValueError, struct.error):
+        embed = 0
     vision = cfg.get('vision') if isinstance(cfg.get('vision'), dict) else {}
     on_gpu = '--vision' in args and vision.get('gpu', True)
     if '--mmap-experts' in args or '--resident-budget-gib' in args:
         mode = 'budget' if '--resident-budget-gib' in args else 'mmap'
     else:
         mode = 'resident' if '--resident-experts' in args else 'pinned'
+    ple_io = flags.get('--ple-io', 'direct')
+    mtp = (size_of(cfg.get('qwen4_mtp')) / GIB or 0.6) + DRAFT_BUFFERS if '--spec' in args else 0.0
+    reserve = int(p.get('reserve') or flags.get('--vram-reserve-mib', 0) or 0) / 1024
     return dict(
-        dense=max(0, total - experts) / GIB, experts=experts / GIB, exact=exact, mode=mode,
+        dense=max(0, total - experts - embed) / GIB, embed=embed / GIB, experts=experts / GIB, exact=exact, mode=mode,
+        ple_io=ple_io if ple_io in PLE_IO else 'direct', host_work=HOST_WORK[mode],
         budget=float(flags.get('--resident-budget-gib', 0) or 0),
         ple=size_of(flags.get('--ple-gguf')) / GIB,
-        mtp=(size_of(cfg.get('qwen4_mtp')) / GIB or 0.6) if '--spec' in args else 0.0,
+        mtp=mtp,
         vision_gpu=VISION_GPU if on_gpu else 0.0,
         vision_ram=size_of(vision.get('mmproj')) / GIB if '--vision' in args and not on_gpu else 0.0,
-        reserve=int(p.get('reserve') or flags.get('--vram-reserve-mib', 0) or 0) / 1024,
+        reserve=reserve,
+        keep=reserve + (CACHE_MARGIN if flags.get('--expert-cache', 'auto') == 'auto' else 0.0),
         kv=STRATA_KV.get(flags.get('--kv', 'fp16'), STRATA_KV['fp16']),
         parallel=max(1, int(p.get('parallel') or 1)),
         context=int(p.get('context') or flags.get('--max-context') or 131072),
@@ -154,23 +236,52 @@ def strata_place(m, ctx, resident, ram, gpu):
     # layer in VRAM; the indexer cache and GDN state stay on the card.
     vram_kv = ((resident if streaming else ctx) * m['kv'] + ctx * INDEXER + GDN_STATE) * par / GIB
     host_kv = ctx * m['kv'] * par / GIB if streaming else 0.0
-    runtime = WORK + m['reserve'] + m['mtp'] + m['vision_gpu']
-    fixed = m['dense'] + vram_kv + runtime
+    work = WORK + m['mtp'] + m['vision_gpu']
+    fixed = m['dense'] + vram_kv + work + m['keep']
     cache = min(m['experts'], max(0.0, gpu - fixed))
     rest = m['experts'] - cache
-    pinned_experts = {'pinned': m['experts'], 'resident': rest, 'budget': min(m['budget'], rest), 'mmap': 0.0}[m['mode']]
-    paged_experts = rest - pinned_experts if m['mode'] in ('budget', 'mmap') else 0.0
-    pinned = pinned_experts + host_kv + m['vision_ram']
-    pageable = m['ple'] + paged_experts
-    cached = min(pageable, max(0.0, ram - pinned))
-    ssd = pageable - cached
+    # The default keeps every expert in pinned RAM, those the card holds too.
+    ram_experts = {'pinned': m['experts'], 'resident': rest, 'budget': min(m['budget'], rest), 'mmap': 0.0}[m['mode']]
+    copy = min(cache, ram_experts) if m['mode'] == 'pinned' else 0.0
+    paged_experts = rest - ram_experts if m['mode'] in ('budget', 'mmap') else 0.0
+    ple_locked = m['ple'] if m['ple_io'] == 'ram' else 0.0
+    ple_mapped = m['ple'] if m['ple_io'] == 'mmap' else 0.0
+    ple_direct = m['ple'] if m['ple_io'] == 'direct' else 0.0
+    pinned = ram_experts + host_kv + m['vision_ram'] + ple_locked + m['embed'] + m['host_work']
+    # The page cache serves paged experts first (read every token), then the PLE.
+    room = max(0.0, ram - pinned)
+    cached_experts = min(paged_experts, room)
+    cached_ple = min(ple_mapped, room - cached_experts)
+    cached = cached_experts + cached_ple
+    ssd = paged_experts + ple_mapped - cached
     share = cache / m['experts'] if m['experts'] else 1.0
     kv_label = f'KV · {short(resident if streaming else ctx)}'
-    gpu_parts = [part('Trunk', m['dense']), part(kv_label, vram_kv), part('Experts', cache),
-                 part('Runtime & reserve', runtime)]
-    ram_parts = [part('Experts', pinned_experts), part(f'KV copy · {short(ctx)}', host_kv),
-                 part('Vision', m['vision_ram']), part('PLE & paged experts', cached)]
-    ssd_parts = [part('PLE & paged experts', ssd)]
+    gpu_parts = [
+        part('Trunk', m['dense'], 'Dense weights (attention, shared experts, output head) from the trunk GGUF, always on the card.'),
+        part(kv_label, vram_kv, 'K/V cells in VRAM plus the sparse indexer cache and the GDN layers\' state.'),
+        part('Experts', cache, 'Routed experts in the VRAM expert cache, which takes the VRAM left after everything else.'),
+        part('Runtime', work, 'Engine working memory (1.5 GiB estimate), the draft layer with its head and verify '
+             'buffers, and a GPU picture reader.'),
+        part('Reserve', m['keep'], 'VRAM the engine leaves free: --vram-reserve-mib for other programs, and with '
+             '--expert-cache auto 256 MiB for what it allocates after the cache.', dim=True)]
+    ram_parts = [
+        part('Experts · copy of VRAM', copy, 'A pinned RAM copy of experts the card already holds: Strata keeps every expert in '
+             'RAM by default. --resident-experts copies only those the card does not hold.', dim=True),
+        part('Experts', ram_experts - copy, 'Experts the card does not hold, computed by the CPU from pinned RAM.'),
+        part(f'KV copy · {short(ctx)}', host_kv, 'With KV streaming the whole K/V lives in pinned RAM; VRAM keeps the resident window.'),
+        part('Vision', m['vision_ram'], 'The picture reader runs on the CPU: its mmproj file in RAM.'),
+        part('Token embedding', m['embed'], 'Mapped from the trunk file into host memory the card reads one row per '
+             'token from. File-backed, so the running-now mark does not count it.'),
+        part('PLE table', ple_locked, '--ple-io ram keeps the PLE (n-gram) table locked in RAM.'),
+        part('Engine buffers', m['host_work'], 'Transfer and staging buffers of the engine and its server. Measured on one '
+             'machine, not derived from the config: compare with the running-now mark.'),
+        part('Paged experts', cached_experts, 'Experts read from the model files through the page cache (--mmap-experts, '
+             'or beyond --resident-budget-gib). The OS keeps what fits.'),
+        part('PLE table · cached', cached_ple, '--ple-io mmap reads the PLE table through the page cache. The OS keeps what fits.')]
+    ssd_parts = [
+        part('Paged experts', paged_experts - cached_experts, 'Experts the page cache cannot keep: read again when routed to.'),
+        part('PLE table', ple_mapped - cached_ple, 'PLE rows the page cache cannot keep.'),
+        part('PLE table', ple_direct, 'a few rows read per token, past the OS cache (--ple-io direct)', kind='stays')]
     detail = (f'{share:.0%} of experts in VRAM' if share < 0.995 else 'All experts in VRAM')
     if streaming:
         detail += f'; {short(resident)} of {short(ctx)} KV tokens in VRAM, the rest in RAM.'
@@ -181,7 +292,7 @@ def strata_place(m, ctx, resident, ram, gpu):
                dict(name='RAM', used=round(pinned + cached, 2), total=round(ram, 2), parts=ram_parts),
                dict(name='SSD', used=round(ssd, 2), total=0, parts=ssd_parts)],
         verdict=verdict(fixed - gpu, pinned - ram, ssd, detail),
-        gpu_short=fixed - gpu, ram_short=pinned - ram, cache=cache, ssd=ssd)
+        gpu_short=fixed - gpu, ram_short=pinned - ram, cache=cache, ssd=ssd, ram_experts=ram_experts)
 
 
 def strata_auto(m, ram, gpu, maximum):
@@ -208,14 +319,14 @@ def strata_auto(m, ram, gpu, maximum):
                 note=f'{short(ctx)} context, {kv}. Leaves {head_ram:.1f} GiB RAM and {head_gpu:.1f} GiB VRAM free.')
 
 
-def strata_capacity(m, ram, gpu):
-    """Most KV tokens VRAM can hold, and most context RAM can hold when streaming."""
+def strata_capacity(m, ram, gpu, ram_experts):
+    """Most KV tokens VRAM can hold, and most context RAM can hold when streaming
+    beside `ram_experts` GiB of experts in RAM."""
     per = m['kv'] * m['parallel'] / GIB
-    fixed = (m['dense'] + WORK + m['reserve'] + m['mtp'] + m['vision_gpu']
+    fixed = (m['dense'] + WORK + m['keep'] + m['mtp'] + m['vision_gpu']
              + (m['context'] * INDEXER + GDN_STATE) * m['parallel'] / GIB)
     vram = max(0, int((gpu - fixed) / per))
-    pinned = {'pinned': m['experts'], 'resident': m['experts'], 'budget': m['budget'], 'mmap': 0.0}[m['mode']]
-    room = ram - pinned - m['vision_ram']
+    room = ram - ram_experts - m['vision_ram'] - m['embed'] - m['host_work'] - (m['ple'] if m['ple_io'] == 'ram' else 0.0)
     return vram, max(0, int(room / per))
 
 
@@ -240,7 +351,7 @@ def inspect_strata(path, p, ram, gpu, result):
         result['note'] += ' VRAM unknown, so placement is not estimated.'
         return result
     plan = strata_place(m, m['context'], m['resident'], ram, gpu)
-    vram_fit, ram_fit = strata_capacity(m, ram, gpu)
+    vram_fit, ram_fit = strata_capacity(m, ram, gpu, plan['ram_experts'])
     result.update(tiers=plan['tiers'], verdict=plan['verdict'], fit=min(result['maximum'], vram_fit),
                   context_fit=min(result['maximum'], ram_fit), spill=plan['ssd'] > 0.05,
                   auto=strata_auto(m, ram, gpu, result['maximum']))
@@ -277,14 +388,40 @@ def llama_place(weights, blocks, per_token, ctx, p, ram, gpu):
     detail += '; KV cache in VRAM.' if kv_ram < 0.01 else f'; {kv_ram:.1f} GiB of KV in RAM.'
     return dict(
         tiers=[dict(name='GPU', used=round(used_gpu, 2), total=round(gpu, 2),
-                    parts=[part('Weights', gpu_weights), part(f'KV · {short(ctx)}', kv_gpu), part('Runtime', WORK if on_gpu else 0)]),
+                    parts=[part('Weights', gpu_weights, 'Weights of the layers offloaded to the GPU.'),
+                           part(f'KV · {short(ctx)}', kv_gpu, 'KV cache of the GPU layers.'),
+                           part('Runtime', WORK if on_gpu else 0, 'Compute buffers (1.5 GiB estimate).')]),
                dict(name='RAM', used=round(kv_ram + cached, 2), total=round(ram, 2),
-                    parts=[part('Weights', cached), part('KV', kv_ram)]),
-               dict(name='SSD', used=round(ssd, 2), total=0, parts=[part('Weights', ssd)])],
+                    parts=[part('Weights', cached, 'CPU layers\' weights, memory-mapped: the page cache keeps what fits.'),
+                           part('KV', kv_ram, 'KV cache of the CPU layers, or all of it with KV offload off.')]),
+               dict(name='SSD', used=round(ssd, 2), total=0,
+                    parts=[part('Weights', ssd, 'CPU layers\' weights the page cache cannot keep: read again every token.')])],
         verdict=verdict(used_gpu - gpu, kv_ram - ram, ssd, detail))
 
 
-def inspect_model(key, p, ram, gpu):
+def frame(result, machine, now):
+    """Draw each bar against the whole device. A plan is made against the
+    memory this launch may use (`total`); the rest of the device is what other
+    programs hold (`other`). `now` is what the running server uses, measured."""
+    for tier in result.get('tiers', []):
+        key = tier['name'].lower()
+        if key not in ('gpu', 'ram'):
+            continue
+        budget, whole = tier['total'], (machine or {}).get(key) or 0
+        if whole >= budget > 0:
+            tier.update(total=round(whole, 2), other=round(whole - budget, 2), budget=budget)
+        if now and now.get(key):
+            tier['now'] = round(now[key], 2)
+    return result
+
+
+def inspect_model(key, p, ram, gpu, machine=None, now=None):
+    """The memory plan of a launch. `ram`/`gpu`: GiB the launch may use;
+    `machine`: the devices' totals; `now`: what the running server uses."""
+    return frame(plan_model(key, p, ram, gpu), machine, now)
+
+
+def plan_model(key, p, ram, gpu):
     result = dict(ram=round(ram, 1), gpu=round(gpu, 1), maximum=None, bytes=None, fit=None,
                   note='No reliable memory estimate for this model.')
     path = Path(p.get('model', '')).expanduser()

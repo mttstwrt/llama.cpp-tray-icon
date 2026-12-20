@@ -138,46 +138,120 @@ class MemoryTests(unittest.TestCase):
             self.assertEqual(info['maximum'], 1048576)
             self.assertEqual(info['bytes'], (10560 + 1280) * 2)
             gpu, ram, ssd = info['tiers']
-            parts = {x['name']: x['value'] for x in ram['parts']}
-            self.assertAlmostEqual(parts['KV copy · 128K'], 131072 * 10560 * 2 / (1 << 30), places=2)
-            self.assertEqual(parts['Experts'], 2.0)  # pinned copy of every expert
+            parts = {x['name']: x for x in ram['parts']}
+            self.assertAlmostEqual(parts['KV copy · 128K']['value'], 131072 * 10560 * 2 / (1 << 30), places=2)
+            # By default every expert has a pinned RAM copy, here a copy of what the card holds.
+            self.assertEqual(parts['Experts · copy of VRAM']['value'], 2.0)
+            self.assertTrue(parts['Experts · copy of VRAM']['dim'])
+            self.assertEqual(parts['Experts']['value'], 0)
+            self.assertEqual(parts['Engine buffers']['value'], guidance.HOST_WORK['pinned'])
+            self.assertTrue(all(x['tip'] for x in gpu['parts'] + ram['parts'] + ssd['parts']))
+            # The PLE table is read past the page cache: it stays on the SSD and is no warning.
             self.assertEqual(ssd['used'], 0)
+            self.assertEqual([(x['name'], x['value'], x['kind']) for x in ssd['parts'] if x.get('kind')],
+                             [('PLE table', 4.0, 'stays')])
             self.assertEqual(info['verdict']['level'], 'ok')
-            # Little RAM: the PLE table is read back from the SSD.
-            tight = guidance.inspect_model('strata', p, 6, 12)
-            self.assertEqual(tight['verdict']['level'], 'warn')
-            self.assertGreater(tight['tiers'][2]['used'], 1)
+            self.assertEqual(guidance.inspect_model('strata', p, 11, 12)['verdict']['level'], 'ok')
             # Not even the pinned experts and KV fit: refuse to suggest a plan.
             short = guidance.inspect_model('strata', p, 2, 12)
             self.assertEqual(short['verdict']['level'], 'danger')
             self.assertIsNone(short['auto'])
             self.assertIsNone(guidance.inspect_model('strata', p, 32, 0)['fit'])
 
+    def test_gguf_tensor_bytes_from_offsets(self):
+        import guidance
+        import struct
+        def text(v):
+            return struct.pack('<Q', len(v)) + v.encode()
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root, 'trunk.gguf')
+            # A string array (the tokenizer) and an int array before the tensor table.
+            head = struct.pack('<4sIQQ', b'GGUF', 3, 2, 3)
+            head += text('tokenizer.ggml.tokens') + struct.pack('<IIQ', 9, 8, 2) + text('a') + text('bc')
+            head += text('rope.sections') + struct.pack('<IIQ', 9, 5, 3) + struct.pack('<3i', 1, 2, 3)
+            head += text('general.alignment') + struct.pack('<II', 4, 64)
+            head += text('token_embd.weight') + struct.pack('<IQQIQ', 2, 4, 8, 30, 0)
+            head += text('output.weight') + struct.pack('<IQIQ', 1, 4, 0, 192)
+            start = (len(head) + 63) // 64 * 64
+            path.write_bytes(head.ljust(start, b'\0') + bytes(192 + 100))
+            self.assertEqual(guidance.gguf_tensor_bytes(path, {'token_embd.weight', 'output.weight', 'x'}),
+                             {'token_embd.weight': 192, 'output.weight': 100})
+            path.write_bytes(b'GGUF')
+            with self.assertRaises(struct.error):
+                guidance.gguf_tensor_bytes(path, {'token_embd.weight'})
+
+    def test_strata_token_embedding_in_ram(self):
+        import guidance
+        with tempfile.TemporaryDirectory() as root:
+            p = dict(model=self.strata_config(root), parallel='1', reserve='', context='', resident='')
+            with patch.object(guidance, 'gguf_tensor_bytes', return_value={'token_embd.weight': 1 << 29}):
+                gpu, ram = guidance.inspect_model('strata', p, 32, 12)['tiers'][:2]
+            self.assertEqual({x['name']: x['value'] for x in gpu['parts']}['Trunk'], 0.5)
+            self.assertEqual({x['name']: x['value'] for x in ram['parts']}['Token embedding'], 0.5)
+
+    def test_strata_mapped_ple_spills(self):
+        import guidance
+        with tempfile.TemporaryDirectory() as root:
+            p = dict(model=self.strata_config(root, user_args=['--ple-io', 'mmap']), parallel='2',
+                     reserve='', context='', resident='')
+            # Pinned: 2 experts + 2.58 KV copy + buffers; 11 GiB leaves less than the 4 GiB table.
+            tight = guidance.inspect_model('strata', p, 11, 12)
+            self.assertEqual(tight['verdict']['level'], 'warn')
+            ram, ssd = tight['tiers'][1:]
+            self.assertAlmostEqual(ram['used'], 11, places=1)
+            self.assertAlmostEqual(ssd['used'] + {x['name']: x['value'] for x in ram['parts']}['PLE table · cached'], 4, places=1)
+
+    def test_strata_resident_experts_skip_the_copy(self):
+        import guidance
+        with tempfile.TemporaryDirectory() as root:
+            p = dict(model=self.strata_config(root, user_args=['--resident-experts']), parallel='1',
+                     reserve='', context='', resident='')
+            ram = {x['name']: x['value'] for x in guidance.inspect_model('strata', p, 32, 12)['tiers'][1]['parts']}
+            self.assertEqual((ram['Experts · copy of VRAM'], ram['Experts']), (0, 0))
+            # A card too small for every expert: RAM holds exactly the ones it misses.
+            ram = {x['name']: x['value'] for x in guidance.inspect_model('strata', p, 32, 5)['tiers'][1]['parts']}
+            self.assertGreater(ram['Experts'], 0)
+            self.assertEqual(ram['Experts · copy of VRAM'], 0)
+
+    def test_bars_frame_the_whole_device(self):
+        import guidance
+        with tempfile.TemporaryDirectory() as root:
+            p = dict(model=self.strata_config(root), parallel='1', reserve='', context='', resident='')
+            info = guidance.inspect_model('strata', p, 25, 21, machine=dict(ram=30.5, gpu=24), now=dict(ram=8.6, gpu=18.2))
+            gpu, ram, ssd = info['tiers']
+            self.assertEqual((ram['total'], ram['other'], ram['budget'], ram['now']), (30.5, 5.5, 25, 8.6))
+            self.assertEqual((gpu['total'], gpu['other'], gpu['now']), (24, 3, 18.2))
+            self.assertNotIn('other', ssd)
+            # No device totals: the bar stays the launch's budget.
+            self.assertNotIn('other', guidance.inspect_model('strata', p, 25, 21)['tiers'][1])
+
     def test_strata_auto_leaves_headroom(self):
         import guidance
         with tempfile.TemporaryDirectory() as root:
             p = dict(model=self.strata_config(root), parallel='1', reserve='', context='', resident='')
-            auto = guidance.inspect_model('strata', p, 12, 12)['auto']
+            auto = guidance.inspect_model('strata', p, 16, 12)['auto']
             ctx, resident = int(auto['context']), int(auto['resident'])
             self.assertIn(resident, (0, 8192, 16384, 32768))
             m = guidance.strata_model(__import__('json').loads(Path(p['model']).read_text()), p)
             self.assertEqual((ctx, resident), (524288, 32768))
-            plan = guidance.strata_place(m, ctx, resident, 12, 12)
-            self.assertLess(plan['tiers'][1]['used'] - plan['tiers'][1]['parts'][3]['value'], 12 - 3.2)
+            plan = guidance.strata_place(m, ctx, resident, 16, 12)
+            self.assertLess(plan['tiers'][1]['used'], 16 - 3.6)
             # The next larger context would cut into the headroom.
             bigger = guidance.CONTEXTS[guidance.CONTEXTS.index(ctx) + 1]
-            self.assertGreater(guidance.strata_place(m, bigger, resident, 12 - 3.2, 12 - 1.1)['ram_short'], 0)
+            self.assertGreater(guidance.strata_place(m, bigger, resident, 16 - 3.6, 12 - 1.1)['ram_short'], 0)
             # Small contexts keep the whole KV cache on the card.
-            small = guidance.inspect_model('strata', p, 4.6, 12)['auto']
+            small = guidance.inspect_model('strata', p, 10, 12)['auto']
             self.assertEqual((small['context'], small['resident']), ('32768', '0'))
 
     def test_reclaims_running_server_memory(self):
+        use = dict(ram=dict(used=20.0, total=30.5), gpu=dict(used=22.0, total=24.0), services={})
         with patch.object(app, 'memory', return_value=(10.0, 2.0)), \
+             patch.object(app, 'usage', return_value=use), \
              patch.object(app, 'status', return_value=dict(owned=True)), \
              patch.object(app, 'held', return_value=(8.0, 9.0)), \
              patch.object(app.guidance, 'inspect_model', return_value={}) as inspect:
             self.assertTrue(app.dispatch('guidance', 'strata', {})['reclaimed'])
-            self.assertEqual(inspect.call_args.args[2:], (18.0, 11.0))
+            self.assertEqual(inspect.call_args.args[2:], (18.0, 11.0, dict(ram=30.5, gpu=24.0), dict(ram=8.0, gpu=9.0)))
 
 
 class PanelActionTests(unittest.TestCase):

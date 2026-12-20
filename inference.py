@@ -150,8 +150,9 @@ def usage():
     return result
 
 
-def held(key):
-    """RAM (excluding page cache) and VRAM in GiB used by a panel-managed service."""
+def held(key, use=None):
+    """RAM (excluding page cache) and VRAM in GiB used by a panel-managed service.
+    `use`: a usage() result to read the VRAM from, saving a second query."""
     ram = 0.0
     try:
         group = subprocess.run(['systemctl', '--user', 'show', unit(key), '-p', 'ControlGroup', '--value'],
@@ -159,10 +160,13 @@ def held(key):
         if group:
             base = Path('/sys/fs/cgroup') / group.lstrip('/')
             stat = dict(line.split() for line in (base / 'memory.stat').read_text().splitlines())
-            ram = max(0, int((base / 'memory.current').read_text()) - int(stat.get('file', 0))) / 2**30
+            # The cgroup counts shared memory (Strata's page-locked buffers) as
+            # "file", but only the file LRU lists are page cache the OS can drop.
+            cache = int(stat.get('active_file', 0)) + int(stat.get('inactive_file', 0))
+            ram = max(0, int((base / 'memory.current').read_text()) - cache) / 2**30
     except (OSError, ValueError, subprocess.SubprocessError):
         pass
-    return ram, usage()['services'].get(key, 0.0)
+    return ram, (use or usage())['services'].get(key, 0.0)
 
 
 def gguf_options(files, ram, gpu):
@@ -891,12 +895,15 @@ def dispatch(action, key, data):
         return message.split('.')[0] + ' · opening OpenCode'
     if action == 'guidance':
         ram, gpu = memory()
-        reclaimed = status(key)['owned']
+        use = usage()
+        machine = dict(ram=use['ram']['total'], gpu=(use['gpu'] or {}).get('total', 0))
+        reclaimed, now = status(key)['owned'], None
         if reclaimed:
             # Plan the restart: the running server's memory becomes free again.
-            held_ram, held_gpu = held(key)
+            held_ram, held_gpu = held(key, use)
             ram, gpu = ram + held_ram, gpu + held_gpu if gpu else gpu
-        return guidance.inspect_model(key, data, ram, gpu) | dict(reclaimed=reclaimed)
+            now = dict(ram=held_ram, gpu=held_gpu)
+        return guidance.inspect_model(key, data, ram, gpu, machine, now) | dict(reclaimed=reclaimed)
     if action == 'launch-app':
         return panel_tools.launch_app(data['id'], terminal)
     if action == 'updates':

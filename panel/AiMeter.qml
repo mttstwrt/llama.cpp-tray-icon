@@ -2,8 +2,10 @@ pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Layouts
 
-// A memory bar. Segments [{name, value}] are drawn first in distinct tones,
-// then the rest of `used` as "other".
+// A memory bar. Segments [{name, value, tone?, dim?}] are drawn first in
+// distinct tones (or their own; `dim` fades a share that duplicates another or
+// is kept free), then the rest of `used` as "other". `marker` draws a tick at
+// that many GiB, for example what a running server uses now.
 RowLayout {
     id: meter
     property string label
@@ -12,6 +14,7 @@ RowLayout {
     property var segments: []
     property bool showValue: true
     property int thickness: 6
+    property real marker: -1
     readonly property real ratio: total > 0 ? Math.min(1, used / total) : 0
     readonly property var tones: [AiStyle.accent, AiStyle.warn, AiStyle.second, AiStyle.danger]
     readonly property real named: segments.reduce((sum, s) => sum + s.value, 0)
@@ -43,7 +46,8 @@ RowLayout {
                     required property int index
                     height: bar.height
                     width: meter.total > 0 ? bar.width * modelData.value / meter.total : 0
-                    color: meter.tones[index % meter.tones.length]
+                    color: modelData.tone !== undefined ? modelData.tone : meter.tones[index % meter.tones.length]
+                    opacity: modelData.dim ? 0.55 : 1
                 }
             }
             Rectangle {
@@ -52,6 +56,13 @@ RowLayout {
                 color: meter.segments.length ? AiStyle.outline
                     : meter.ratio > 0.95 ? AiStyle.danger : meter.ratio > 0.85 ? AiStyle.warn : AiStyle.accent
             }
+        }
+        Rectangle {
+            visible: meter.marker >= 0 && meter.total > 0
+            x: Math.max(0, Math.min(bar.width - width, bar.width * meter.marker / meter.total - width / 2))
+            width: 2
+            height: bar.height
+            color: AiStyle.ink
         }
     }
     AiText {

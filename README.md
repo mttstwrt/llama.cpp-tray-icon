@@ -111,12 +111,19 @@ them running. Profiles live in `~/.config/inference-panel/settings.json`
 
 The Chat page shows where a launch's memory goes, refreshed every ten
 seconds from available RAM and the most free VRAM on one NVIDIA GPU. The card
-has a verdict, a **GPU** and a **RAM** bar split by part, and an **SSD** line for
-data the OS has to read back from the drive because RAM cannot hold it. Red
+has a verdict, a **GPU** and a **RAM** bar and an **SSD** line. Each bar spans
+the whole device: grey **Other programs** first (everything but the panel's
+server, measured), then the launch by part, then what stays free, so the
+number beside a bar is what a system monitor would show with the launch
+running. A part has one colour on every bar; a faded part duplicates another
+tier or is kept free. Hover a part for where its number comes from. When the
+panel's own server is running, its memory counts as free, since applying the
+change restarts it, and a tick marks what it uses **now**, measured (RAM
+without the page cache, but with page-locked shared memory): a tick far from
+the end of the parts means the estimate has drifted. The SSD line names files
+that stay on the drive and data read back because RAM cannot hold it. Red
 means memory that cannot be paged does not fit; amber means the launch works
-but reads from the SSD while it answers. When the panel's own server is
-running, its memory counts as free, since applying the change restarts it.
-Estimates are advisory.
+but reads back from the SSD while it answers. Estimates are advisory.
 
 - **Strata** (Qwen4 Q4-lite run configs) reads the run configuration and its
   files: the dense trunk, the experts (from the pack's `native_experts.txt`),
@@ -124,10 +131,23 @@ Estimates are advisory.
   Strata's `qwen4_fit.py`. With KV streaming (`KV in VRAM` below the context)
   the whole K/V lives in pinned RAM and only the resident window and the
   sparse indexer sit in VRAM. The expert cache takes the VRAM left over. By
-  default every expert also has a pinned RAM copy; `--mmap-experts`,
-  `--resident-experts` and `--resident-budget-gib` change that. The PLE table
-  and paged experts use the page cache, and what does not fit there is read
-  from the SSD.
+  default every expert also has a pinned RAM copy, shown faded as **Experts ·
+  copy of VRAM** for the experts the card holds too. `--resident-experts`
+  keeps only the experts the card does not hold (none when all fit, at the
+  same speed on Qwen4-35B-A3B), and `--mmap-experts` and `--resident-budget-gib`
+  page the rest from the files. Add such a flag to the run config's
+  `user_args`, which Strata keeps across setup runs. **Engine buffers** are the
+  engine's transfer and staging buffers, measured on one machine, not derived
+  from the config. The token embedding (read from the trunk GGUF's tensor
+  table) sits in host memory the card reads directly, so it counts as RAM, not
+  VRAM. **Runtime** adds the draft layer's head and verify buffers to it;
+  **Reserve** is `--vram-reserve-mib` plus the 256 MiB `--expert-cache auto`
+  keeps for what it allocates after the cache. At 512K context with all of it
+  in VRAM the plan put 10.63 GiB of experts on a 24 GB card; the engine
+  placed 10.76 GiB. The PLE table follows `--ple-io`: `direct` (the default)
+  leaves it on the SSD and reads a few rows per token past the OS cache,
+  `ram` locks it in RAM, and `mmap` caches it like paged experts, which use
+  the page cache and are read back from the SSD when it is full.
 - **Auto** (Strata) picks the largest context whose pinned RAM still leaves
   2 GiB plus 10% of free RAM, and 0.5 GiB plus 5% of free VRAM, while keeping at
   least 1 GiB of experts on the card. It keeps 32K KV tokens in VRAM (16K or 8K
