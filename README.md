@@ -32,13 +32,22 @@ from an environment variable, which wins; the page then shows it locked.
 | **AI home**: new services, a new Strata checkout and model downloads | The folder that holds this checkout | `INFERENCE_HOME` |
 | **Model downloads** | `<AI home>/models` | `INFERENCE_MODELS` |
 | **Terminal** for reviewed commands | Automatic, as above | `INFERENCE_TERMINAL` |
+| **GPU** the meter and estimates use | The one with the most memory | `INFERENCE_GPU` |
+| **Installing llama.cpp**: `aur`, `brew` or `source` | The first that works here, in that order | `INFERENCE_INSTALLER` |
 
 Changing the AI home moves nothing. The panel remembers earlier homes and keeps
 finding the services, Strata checkouts and model downloads in them; the page
 lists them. A custom terminal is a command prefix such as `foot --hold`; the
 reviewed command is added after it, so keep the window open with the
 terminal's hold option. **Try** opens a test window with the choice on screen,
-saved or not. Choices are stored under `preferences` in
+saved or not.
+
+The panel reads NVIDIA cards through `nvidia-smi` and AMD cards from the
+amdgpu driver's files in `/sys`, so it needs no ROCm tools to measure them.
+With several GPUs, choose the one to plan for. Engines still see every GPU;
+limit them with `CUDA_VISIBLE_DEVICES` or `HIP_VISIBLE_DEVICES`. When a card
+cannot be read, Home and Settings say why, for example when `nvidia-smi` is
+missing. Choices are stored under `preferences` in
 `~/.config/inference-panel/settings.json` and apply from the next action.
 Restart the tray to use them there.
 
@@ -133,7 +142,7 @@ them running. Profiles live in `~/.config/inference-panel/settings.json`
 ### Reading memory hints
 
 The Chat page shows where a launch's memory goes, refreshed every ten
-seconds from available RAM and the most free VRAM on one NVIDIA GPU. The card
+seconds from available RAM and the free VRAM of the GPU chosen on **Settings**. The card
 has a verdict, a **GPU** and a **RAM** bar and an **SSD** line. Each bar spans
 the whole device: grey **Other programs** first (everything but the panel's
 server, measured), then the launch by part, then what stays free, so the
@@ -266,9 +275,11 @@ runs. An invalid file shows its error in the panel footer.
 
 ### Memory meter
 
-The header shows GPU and RAM use. Home splits GPU memory by panel-managed
-service, using `nvidia-smi` per-process usage matched to each service's
-cgroup. Without `nvidia-smi` only RAM appears.
+The header shows the chosen GPU's memory and RAM use. Home splits GPU memory
+by panel-managed service, matching each process to its service's cgroup:
+`nvidia-smi` lists the processes on an NVIDIA card, and an AMD card's are read
+from each service process's DRM file descriptors (`/proc/<pid>/fdinfo`).
+When no GPU can be read, only RAM appears and Home says why.
 
 ## Apps and backend updates
 
@@ -287,8 +298,11 @@ under `$XDG_CACHE_HOME/inference-panel` (default `~/.cache/inference-panel`).
 The embedded bar can check while closed. The standalone panel checks while
 its process runs. **Check for updates** bypasses the cache.
 
-- llama.cpp compares the commit in the installed Arch CUDA Git package
-  against upstream master on GitHub. Update rebuilds it with paru.
+- llama.cpp compares the commit of an AUR `-git` package or a source build
+  against upstream master on GitHub, and a Homebrew install against the
+  formula's version. Update rebuilds the package with paru or yay, pulls and
+  rebuilds the source build, or runs `brew upgrade`. Other packages, such as
+  `-bin` ones, are updated with your package manager.
 - Strata compares the local commit against the official GitHub main branch.
   Update runs `setup.sh --update --no-start`. Commit counts include development
   changes between releases.
@@ -434,16 +448,29 @@ in a terminal only after you confirm:
 
 ## Installing engines and models
 
-The built-in setup recipes target Arch/CachyOS with NVIDIA CUDA. Review a
-command before choosing **Run in terminal**. Click **Refresh** after it
+The built-in setup recipes follow the GPU and the way of installing chosen on
+**Settings**; Strata and Muse target NVIDIA CUDA. Review a command before
+choosing **Run in terminal**. Click **Refresh** after it
 finishes. The panel never downloads weights just to check fit.
 
-- **llama.cpp** uses `paru -S llama.cpp-cuda-git`. Removal checks the package
-  owning `llama-server` with pacman. In **Enter manually** (from **Add model**), use **Hugging Face**
+- **llama.cpp** installs one of three ways:
+  - **AUR** (Arch and derivatives, with paru or yay): `llama.cpp-cuda-git` for
+    NVIDIA, `llama.cpp-hip-git` for AMD, `llama.cpp-vulkan-git` for Intel and
+    `llama.cpp-git` without a GPU.
+  - **Homebrew**: the `llama.cpp` formula.
+  - **Build from source**: clones llama.cpp into `<AI home>/llama.cpp` and
+    builds `llama-server` with CMake, using CUDA when `nvcc` is installed, ROCm
+    when `hipconfig` is, and Vulkan otherwise. Install Git, CMake and a C++
+    compiler first.
+
+  The panel finds `llama-server` on PATH, in `~/.local/bin` or in a source
+  build. Update and removal follow how the found one was installed: the owning
+  package, Homebrew, or the source checkout, which removal moves aside with a
+  `.disabled` suffix. In **Enter manually** (from **Add model**), use **Hugging Face**
   to find a GGUF repository. Enter `owner/repository` and click **Check files**
   to query `hf models ls`, group shards and fill the file pattern. Estimates
-  compare weight sizes with 80% of available RAM and the most free VRAM on
-  one NVIDIA GPU. They exclude context, runtime overhead and architecture
+  compare weight sizes with 80% of available RAM and the free VRAM of the
+  chosen GPU. They exclude context, runtime overhead and architecture
   checks. Existing services reduce the reported free memory. Downloads go
   under the model download folder chosen on **Settings**. Browse also
   scans `~/Models`, model folders added on **Storage**, and the llama.cpp and

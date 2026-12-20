@@ -3,8 +3,9 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 
-// Choices about this PC: where new installs and downloads go, and which
-// terminal runs reviewed commands. An environment variable overrides each.
+// Choices about this PC: where new installs and downloads go, which terminal
+// runs reviewed commands, which GPU the panel measures and how llama.cpp is
+// installed. An environment variable overrides each.
 ColumnLayout {
     id: page
     required property var ui
@@ -15,12 +16,23 @@ ColumnLayout {
     // "" is Automatic, otherwise an installed terminal's id or "custom".
     property string termMode: ""
     readonly property string termValue: termMode === "custom" ? customTerm.text.trim() : termMode
+    readonly property var gpu: info.gpu || ({})
+    readonly property var installer: info.installer || ({})
+    // "" is Automatic, otherwise a GPU id or an install method.
+    property string gpuMode: ""
+    property string installerMode: ""
+    readonly property string installPlan: {
+        let choice = (installer.choices || []).find(c => c.id === installerMode)
+        return choice ? choice.plan : installer.plan || ""
+    }
     readonly property var edits: {
         if (!loaded) return {}
         let found = {}
         if (homeField.text.trim() !== info.home.stored) found.home = homeField.text.trim()
         if (modelsField.text.trim() !== info.models.stored) found.models = modelsField.text.trim()
         if (termValue !== term.stored) found.terminal = termValue
+        if (gpuMode !== gpu.stored) found.gpu = gpuMode
+        if (installerMode !== installer.stored) found.installer = installerMode
         return found
     }
     readonly property bool changed: Object.keys(edits).length > 0
@@ -34,6 +46,8 @@ ColumnLayout {
         let stored = term.stored || ""
         termMode = stored === "" || presets.includes(stored) ? stored : "custom"
         customTerm.text = termMode === "custom" ? stored : ""
+        gpuMode = gpu.stored || ""
+        installerMode = installer.stored || ""
     }
     onInfoChanged: reset()
 
@@ -181,6 +195,77 @@ ColumnLayout {
                         enabled: page.termMode !== "custom" || customTerm.text.trim() !== ""
                         onClicked: page.ui.request("terminal-test", {terminal: page.termValue})
                     }
+                }
+            }
+
+            Card {
+                Heading { text: "GPU" }
+                AiText {
+                    Layout.fillWidth: true; muted: true; wrapMode: Text.WordWrap
+                    text: "The memory meter and the launch estimates use this GPU. Engines still see every GPU."
+                }
+                Flow {
+                    Layout.fillWidth: true
+                    spacing: 6
+                    visible: (page.gpu.choices || []).length > 1
+                    enabled: !page.gpu.env
+                    AiAction {
+                        compact: true
+                        text: "Automatic · largest"
+                        active: page.gpuMode === ""
+                        onClicked: page.gpuMode = ""
+                    }
+                    Repeater {
+                        model: page.gpu.choices || []
+                        AiAction {
+                            required property var modelData
+                            compact: true
+                            text: modelData.name
+                            active: page.gpuMode === modelData.id
+                            onClicked: page.gpuMode = modelData.id
+                        }
+                    }
+                }
+                AiText {
+                    Layout.fillWidth: true
+                    visible: (page.gpu.choices || []).length === 1
+                    text: page.gpu.default || ""
+                }
+                Note {
+                    visible: text !== ""
+                    text: page.gpu.env ? "Set by " + page.gpu.env + "." : page.gpu.note || ""
+                }
+            }
+
+            Card {
+                Heading { text: "Installing llama.cpp" }
+                AiText {
+                    Layout.fillWidth: true; muted: true; wrapMode: Text.WordWrap
+                    text: "How Backends installs llama.cpp. An existing install is updated and removed the way it was installed."
+                }
+                Flow {
+                    Layout.fillWidth: true
+                    spacing: 6
+                    enabled: !page.installer.env
+                    AiAction {
+                        compact: true
+                        text: "Automatic · " + (page.installer.default || "")
+                        active: page.installerMode === ""
+                        onClicked: page.installerMode = ""
+                    }
+                    Repeater {
+                        model: page.installer.choices || []
+                        AiAction {
+                            required property var modelData
+                            compact: true
+                            text: modelData.name
+                            active: page.installerMode === modelData.id
+                            onClicked: page.installerMode = modelData.id
+                        }
+                    }
+                }
+                Note {
+                    text: page.installer.env ? "Set by " + page.installer.env + ". " + page.installPlan : page.installPlan
                 }
             }
         }

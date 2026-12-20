@@ -31,7 +31,7 @@ ColumnLayout {
                 AiText {
                     muted: true
                     text: home.gpu ? home.gpu.used.toFixed(1) + " of " + home.gpu.total.toFixed(1) + " GiB in use"
-                        : "Unavailable · needs nvidia-smi"
+                        : home.usage.gpu_note || "Unavailable"
                 }
             }
             AiMeter {

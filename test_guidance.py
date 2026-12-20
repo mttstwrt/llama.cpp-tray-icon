@@ -296,19 +296,32 @@ class PanelActionTests(unittest.TestCase):
             self.assertEqual(launch.call_args.args[0], 'opencode')
 
 
+def fake_read(files, path):
+    if str(path) not in files:
+        raise FileNotFoundError(str(path))
+    return files[str(path)]
+
+
 class UsageTests(unittest.TestCase):
     def test_vram_per_service(self):
         meminfo = 'MemTotal:       67108864 kB\nMemAvailable:   33554432 kB\n'
-        outputs = ['8192, 24576\n', '101, 6144\n202, 2048\n']
+        card = dict(id='nvidia:GPU-1', vendor='nvidia', name='RTX', total=24576, used=8192, free=16384,
+                    address='0000:01:00.0', uuid='GPU-1')
+        # Process 101 also holds memory on another card, which the meter leaves out.
+        apps = 'GPU-1, 101, 6144\nGPU-1, 202, 2048\nGPU-2, 101, 999\n'
         groups = {'/proc/meminfo': meminfo, '/proc/101/cgroup': '0::/user.slice/app.slice/inference-panel-comfy.service\n',
                   '/proc/202/cgroup': '0::/user.slice/app.slice/firefox.scope\n'}
-        run = lambda *a, **k: type('R', (), {'stdout': outputs.pop(0)})
-        with patch.object(app.subprocess, 'run', side_effect=run), \
-             patch.object(app.Path, 'read_text', lambda self: groups[str(self)]):
+        with patch.object(app.gpus, 'detect', return_value=([card], '')), \
+             patch.object(app.gpus, 'run', return_value=apps), \
+             patch.object(app.Path, 'read_text', lambda self: fake_read(groups, self)):
             info = app.usage()
         self.assertEqual(info['ram'], dict(used=32.0, total=64.0))
-        self.assertEqual(info['gpu'], dict(used=8.0, total=24.0))
+        self.assertEqual(info['gpu'], dict(used=8.0, total=24.0, name='RTX'))
         self.assertEqual(info['services'], {'comfy': 6.0})
+        with patch.object(app.gpus, 'detect', return_value=([], 'No GPU found.')), \
+             patch.object(app.Path, 'read_text', lambda self: fake_read(groups, self)):
+            info = app.usage()
+        self.assertEqual((info['gpu'], info['gpu_note']), (None, 'No GPU found.'))
 
 
 class SetupTests(unittest.TestCase):

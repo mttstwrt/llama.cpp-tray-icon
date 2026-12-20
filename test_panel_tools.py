@@ -28,6 +28,10 @@ class PanelTools(unittest.TestCase):
         for state in ('identical', 'diverged', 'behind'):
             with patch.object(tools, 'remote_json', return_value={'status':state}):
                 self.assertFalse(tools.compare('strata', 'a'*40)['available'])
+        # A Homebrew version is compared with the formula, revision included.
+        with patch.object(tools, 'remote_json', return_value={'versions': {'stable': '1.2.0'}, 'revision': 1}):
+            self.assertTrue(tools.compare('llama', '1.2.0')['available'])
+            self.assertEqual(tools.compare('llama', '1.2.0_1'), dict(available=False, message='Up to date'))
         with patch.object(tools, 'remote_json', return_value={'info':{'version':'0.1.0rc10'}}):
             self.assertTrue(tools.compare('muse', '0.1.0rc9')['available'])
             self.assertFalse(tools.compare('muse', '0.1.0')['available'])
@@ -70,12 +74,13 @@ class PanelTools(unittest.TestCase):
             terminal.assert_called_once_with(command.split())
 
     def test_known_installations(self):
-        with patch.object(tools, 'output', side_effect=[
+        pacman = patch.object(tools.packages.shutil, 'which', side_effect=lambda n: '/usr/bin/' + n if n == 'pacman' else None)
+        with pacman, patch.object(tools.packages, 'output', side_effect=[
                 'llama.cpp-cuda-git', 'llama.cpp-cuda-git b13250.r1.261cd49cda-1']):
-            self.assertEqual(tools.installed_version('llama', '/bin/llama-server'), '261cd49cda')
-        with patch.object(tools, 'output', return_value='unrelated'):
+            self.assertEqual(tools.installed_version('llama', '/usr/bin/llama-server'), '261cd49cda')
+        with pacman, patch.object(tools.packages, 'output', return_value='unrelated'):
             with self.assertRaises(ValueError):
-                tools.installed_version('llama', '/bin/other')
+                tools.installed_version('llama', '/usr/bin/other')
         with patch.object(tools, 'output', side_effect=[
                 'https://github.com/Niko1221/Strata.git', 'origin/main', 'a'*40]):
             self.assertEqual(tools.installed_version('strata', '/src/terminal/serve/server.py'), 'a'*40)

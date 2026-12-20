@@ -45,7 +45,7 @@ ColumnLayout {
                         wrapMode: Text.WordWrap
                         text: row.installed && row.update.version
                             ? "Installed · " + (row.modelData === "strata" ? row.update.version.slice(0, 10) : row.update.version)
-                            : ({llama: "Arch CUDA package · paru", strata: "Source checkout · Git", muse: "CUDA · uv tool · Python 3.12"})[row.modelData]
+                            : (page.ui.db.ways || {})[row.modelData] || ""
                     }
                     AiText {
                         Layout.fillWidth: true

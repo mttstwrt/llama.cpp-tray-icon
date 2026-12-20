@@ -12,7 +12,9 @@ import subprocess
 import sys
 import tempfile
 
+import packages
 import panel_tools
+import gpus
 import guidance
 import media
 import models as finder
@@ -101,16 +103,31 @@ def strata_config(p):
     return str(target)
 
 
+def gpu():
+    """(The GPU the panel measures and plans for, or None; a note when none could be read)."""
+    found, note = gpus.detect()
+    return gpus.pick(found, preferences.chosen('gpu')[0]), note
+
+
 def memory():
+    """Available RAM and the chosen GPU's free VRAM, in GiB (0 when unknown)."""
     ram = next((int(line.split()[1])/2**20 for line in Path('/proc/meminfo').read_text().splitlines()
                 if line.startswith('MemAvailable:')), 0)
-    try:
-        result = subprocess.run(['nvidia-smi', '--query-gpu=memory.free', '--format=csv,noheader,nounits'],
-                                capture_output=True, text=True, timeout=3, check=True)
-        gpu = max(int(x)/1024 for x in result.stdout.splitlines())
-    except (ValueError, OSError, subprocess.SubprocessError):
-        gpu = 0
-    return ram, gpu
+    card, _ = gpu()
+    return ram, card['free'] / 1024 if card else 0
+
+
+def service_pids():
+    """Processes of the panel's units, from the user manager's cgroups."""
+    uid = os.getuid()
+    manager = Path(f'/sys/fs/cgroup/user.slice/user-{uid}.slice/user@{uid}.service')
+    pids = []
+    for procs in manager.glob('*/inference-panel-*.service/cgroup.procs'):
+        try:
+            pids += [int(pid) for pid in procs.read_text().split()]
+        except (OSError, ValueError):
+            continue
+    return pids
 
 
 def gib(mib):
@@ -123,24 +140,21 @@ def usage():
     for line in Path('/proc/meminfo').read_text().splitlines():
         name, value = line.split(':', 1)
         info[name] = int(value.split()[0])
+    card, note = gpu()
     result = dict(ram=dict(used=gib((info['MemTotal'] - info['MemAvailable']) / 1024),
-                           total=gib(info['MemTotal'] / 1024)), gpu=None, services={})
-    query = ['nvidia-smi', '--format=csv,noheader,nounits']
+                           total=gib(info['MemTotal'] / 1024)), gpu=None, services={}, gpu_note=note)
+    if not card:
+        return result
+    result['gpu'] = dict(used=gib(card['used']), total=gib(card['total']), name=card['name'])
     try:
-        gpus = subprocess.run([*query, '--query-gpu=memory.used,memory.total'], capture_output=True,
-                              text=True, timeout=3, check=True).stdout.splitlines()
-        used, total = max((tuple(map(int, row.split(','))) for row in gpus), key=lambda r: r[1])
-        result['gpu'] = dict(used=gib(used), total=gib(total))
-        apps = subprocess.run([*query, '--query-compute-apps=pid,used_memory'], capture_output=True,
-                              text=True, timeout=3, check=True).stdout.splitlines()
+        apps = gpus.held(card, () if card['vendor'] == 'nvidia' else service_pids())
     except (ValueError, OSError, subprocess.SubprocessError):
         return result
     held = {}
-    for row in apps:
+    for pid, mib in apps.items():
         try:
-            pid, mib = (int(x) for x in row.split(','))
             cgroup = Path(f'/proc/{pid}/cgroup').read_text()
-        except (ValueError, OSError):
+        except OSError:
             continue
         match = re.search(r'/inference-panel-([a-z][a-z0-9-]*)\.service', cgroup)
         if match:
@@ -395,7 +409,10 @@ def binary(key):
         return str(SOURCE / 'terminal/serve/server.py')
     name = 'llama-server' if key == 'llama' else 'muse-inference'
     # Desktop shells may start before the interactive shell adds uv's bin directory.
-    return shutil.which(name) or shutil.which(name, path=str(HOME / '.local/bin')) or name
+    found = shutil.which(name) or shutil.which(name, path=str(HOME / '.local/bin'))
+    if not found and key == 'llama' and (built := packages.source_root() / 'build/bin' / name).is_file():
+        found = str(built)
+    return found or name
 
 
 def local(value, extensions):
@@ -472,7 +489,7 @@ def recipe(key, action, name='', variant='', folder='', options=None):
         except (ValueError, OSError, subprocess.SubprocessError) as exc:
             raise ValueError('Cannot verify this installation. Update it manually.') from exc
         if key == 'llama':
-            return ['paru', '-S', '--rebuild', 'llama.cpp-cuda-git']
+            return packages.update(binary(key))
         if key == 'strata':
             return [str(SOURCE / 'setup.sh'), '--update', '--no-start']
         return ['uv', 'tool', 'upgrade', 'muse-inference']
@@ -501,7 +518,7 @@ def recipe(key, action, name='', variant='', folder='', options=None):
         return [binary(key), 'pull', token(name)] + (['--variant', token(variant)] if variant else [])
     if action == 'install':
         if key == 'llama':
-            return ['paru', '-S', 'llama.cpp-cuda-git']
+            return packages.install(gpus.vendor())
         if key == 'muse':
             return ['uv', 'tool', 'install', '--python', '3.12', 'muse-inference']
         if (SOURCE / 'setup.sh').is_file():
@@ -509,11 +526,10 @@ def recipe(key, action, name='', variant='', folder='', options=None):
         return ['git', 'clone', 'https://github.com/Niko1221/Strata.git', str(SOURCE)]
     if action == 'remove':
         if key == 'llama':
-            result = subprocess.run(['pacman', '-Qoq', binary(key)], capture_output=True, text=True)
-            pkg = result.stdout.strip()
-            if not re.fullmatch(r'llama[.-]cpp[\w.-]*', pkg):
-                raise ValueError('No owning llama.cpp package found')
-            return ['sudo', 'pacman', '-R', pkg]
+            try:
+                return packages.remove(binary(key))
+            except (OSError, subprocess.SubprocessError) as exc:
+                raise ValueError('No llama.cpp installation the panel can remove') from exc
         if key == 'muse':
             return ['uv', 'tool', 'uninstall', 'muse-inference']
         if not (SOURCE / 'terminal/strata.py').is_file() or SOURCE.is_symlink() or SOURCE in (HOME, Path('/')):
@@ -801,7 +817,9 @@ def catalog():
             defaults[path] = strata_values(path)
         except (OSError, ValueError, TypeError, AttributeError):
             continue
-    return dict(selected=selected, installed=installed, names=NAMES, labels=LABELS,
+    ways = dict(llama=packages.describe(packages.method(), gpus.vendor()),
+                strata='Source checkout · Git', muse='uv tool · Python 3.12')
+    return dict(selected=selected, installed=installed, names=NAMES, labels=LABELS, ways=ways,
                 profiles={k: profile(k) for k in NAMES}, pull=PULL,
                 models=files, defaults=defaults, apps=panel_tools.apps(),
                 kinds=media.KINDS, services=[media.public(k, s) for k, s in registry().items()],

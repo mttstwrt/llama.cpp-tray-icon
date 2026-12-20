@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Choices about this PC: the AI home, the model download folder and the terminal.
+"""Choices about this PC: the AI home, the model download folder, the terminal,
+the GPU the panel measures and how llama.cpp is installed.
 
 Each comes from, in order: its environment variable, the Settings page (the
 "preferences" object in settings.json), then a default found on this PC. Every
@@ -24,7 +25,8 @@ CONFIG = Path(os.getenv('XDG_CONFIG_HOME') or HOME / '.config') / 'inference-pan
 DEFAULT_HOME = HERE.parent
 # Where Strata checkouts lived before the AI home existed.
 LEGACY_STRATA = HOME / 'dev/Strata'
-ENV = dict(home='INFERENCE_HOME', models='INFERENCE_MODELS', terminal='INFERENCE_TERMINAL')
+ENV = dict(home='INFERENCE_HOME', models='INFERENCE_MODELS', terminal='INFERENCE_TERMINAL',
+           gpu='INFERENCE_GPU', installer='INFERENCE_INSTALLER')
 FORMER_LIMIT = 8
 
 # Keeps the window open after the command ends, for terminals started here
@@ -81,6 +83,12 @@ def chosen(name, prefs=None):
 
 def folder(text):
     return Path(text).expanduser().absolute()
+
+
+def short(path):
+    """~/AI rather than /home/me/AI."""
+    home, path = str(HOME), str(path)
+    return '~' + path[len(home):] if path == home or path.startswith(home + '/') else path
 
 
 def ai_home():
@@ -146,6 +154,8 @@ def terminal_prefix(value=None):
 # ---- the Settings page -------------------------------------------------------
 
 def overview():
+    import gpus
+    import packages
     prefs = stored()
     found = detected()
 
@@ -165,9 +175,17 @@ def overview():
     term = field('terminal', '', TERMINALS[found[0]][0] if found else 'none found')
     term.update(value=chosen('terminal', prefs)[0], command=command, problem=problem,
                 choices=[dict(id=t, name=TERMINALS[t][0]) for t in found])
+    cards, note = gpus.detect()
+    value = chosen('gpu', prefs)[0]
+    largest = gpus.pick(cards)
+    gpu = field('gpu', value, gpus.label(largest) if largest else '')
+    if value and not any(g['id'] == value for g in cards):
+        note = ' '.join(filter(None, [note, 'The chosen GPU is not present, so the largest one is used.']))
+    gpu.update(choices=[dict(id=g['id'], name=gpus.label(g)) for g in cards], note=note)
+    installer = field('installer', chosen('installer', prefs)[0], '') | packages.overview(gpus.vendor(cards))
     return dict(home=field('home', ai_home(), DEFAULT_HOME),
                 models=field('models', models_folder(), ai_home() / 'models'),
-                terminal=term,
+                terminal=term, gpu=gpu, installer=installer,
                 former=[str(h) for h in homes()[1:] if h.is_dir()])
 
 
@@ -196,7 +214,7 @@ def write(change, path=None):
 
 def save(changes):
     """Store the Settings page's fields. Blank means the default."""
-    if not isinstance(changes, dict) or set(changes) - {'home', 'models', 'terminal'}:
+    if not isinstance(changes, dict) or set(changes) - set(ENV):
         raise ValueError('Unknown setting')
     clean = {}
     for name, value in changes.items():
@@ -205,8 +223,16 @@ def save(changes):
         value = value.strip()
         if value and name in ('home', 'models'):
             value = check_folder(value, 'AI home' if name == 'home' else 'Model downloads')
-        elif value:
+        elif value and name == 'terminal':
             terminal_prefix(value)
+        elif value and name == 'gpu':
+            import gpus
+            if not any(g['id'] == value for g in gpus.detect()[0]):
+                raise ValueError('That GPU is not present. Refresh and choose again.')
+        elif value:
+            import packages
+            if not packages.available().get(value):
+                raise ValueError(f'{packages.METHODS.get(value, value)} is not available on this PC')
         clean[name] = value
     before = ai_home()
 

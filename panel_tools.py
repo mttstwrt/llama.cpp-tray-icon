@@ -9,6 +9,8 @@ import subprocess
 import tempfile
 import time
 
+import packages
+
 # Registry IDs stay stable when a display name or executable changes. Only
 # these local commands can be launched, never a command supplied by the UI.
 APPS = {
@@ -58,11 +60,10 @@ def output(*args):
 def installed_version(key, binary):
     """Identify only installations that match the panel's update commands."""
     if key == 'llama':
-        if output('pacman', '-Qoq', binary) == 'llama.cpp-cuda-git':
-            version = output('pacman', '-Q', 'llama.cpp-cuda-git')
-            match = re.search(r'\.([0-9a-f]{7,40})-\d+$', version)
-            if match:
-                return match[1]
+        # A Git commit (AUR -git package or source build) or a Homebrew version.
+        version = packages.identify(binary)['version']
+        if version:
+            return version
     elif key == 'strata':
         root = Path(binary).parents[2]
         git = ('git', '-C', str(root))
@@ -87,6 +88,11 @@ def remote_json(url):
 
 
 def compare(key, version):
+    if key == 'llama' and not re.fullmatch(r'[0-9a-f]{7,40}', version):
+        formula = remote_json(f'https://formulae.brew.sh/api/formula/{packages.FORMULA}.json')
+        latest = formula['versions']['stable'] + (f"_{formula['revision']}" if formula.get('revision') else '')
+        available = version != latest
+        return dict(available=available, message=f'Update to {latest}' if available else 'Up to date')
     if key == 'muse':
         from packaging.version import Version
         latest = remote_json('https://pypi.org/pypi/muse-inference/json')['info']['version']
