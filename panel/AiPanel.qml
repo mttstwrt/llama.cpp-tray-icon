@@ -30,6 +30,7 @@ Rectangle {
         {id: "3d", label: "3D", glyph: "view_in_ar", kinds: ["3d"]},
         {id: "voice", label: "Voice", glyph: "graphic_eq", kinds: ["conversation", "tts"]},
         {id: "apps", label: "Apps", glyph: "apps"},
+        {id: "extensions", label: "Extensions", glyph: "extension"},
         {id: "hermes", label: "Hermes", glyph: "smart_toy"},
         {id: "connections", label: "Connections", glyph: "cable"},
         {id: "servers", label: "Servers", glyph: "lan"}
@@ -43,6 +44,7 @@ Rectangle {
         "3d": "Stop the host before installing add-ons. Refresh after setup.",
         voice: "Services bind to 127.0.0.1. Refresh after a setup terminal finishes.",
         apps: "Refresh to find newly installed apps.",
+        extensions: "Read-only. Change servers and skills in each app, then refresh.",
         settings: "Environment variables override these. Saved changes apply to the next action."
     })
     property string page: "home"
@@ -65,6 +67,7 @@ Rectangle {
     property var found: ({})
     property var library: ({})
     property var storage: ({})
+    property var extensions: ({})
     property string storageNote
     property var preferences: ({})
     property string preferencesNote
@@ -101,6 +104,11 @@ Rectangle {
         if (name === "models") loadLibrary()
         if (name === "storage") loadStorage()
         if (name === "settings") loadPreferences()
+        if (name === "extensions") loadExtensions()
+    }
+    function loadExtensions() {
+        if (job.running) afterJob = "extensions"
+        else request("extensions")
     }
     function showMonitoring() { go("settings"); settingsView.showMonitoring() }
     function loadPreferences() {
@@ -372,6 +380,7 @@ Rectangle {
                     win.checkUpdates()
                     if (first && win.page === "models") win.afterJob = "library"
                     if (first && win.page === "storage") win.afterJob = "storage"
+                    if (first && win.page === "extensions") win.afterJob = "extensions"
                     if (first && win.page === "settings" || win.preferencesNote) win.afterJob = "preferences"
                 } else if (win.operation === "preferences") {
                     win.preferences = result
@@ -382,6 +391,8 @@ Rectangle {
                     win.library = ({})
                     win.storage = ({})
                     win.afterJob = "catalog"
+                } else if (win.operation === "extensions") {
+                    win.extensions = result
                 } else if (win.operation === "resolve") {
                     win.found = result
                 } else if (win.operation === "library") {
@@ -471,6 +482,7 @@ Rectangle {
                     if (win.remotePage) return
                     if (win.page === "models") win.afterJob = "library"
                     if (win.page === "storage") win.afterJob = "storage"
+                    if (win.page === "extensions") win.afterJob = "extensions"
                 }
             }
             AiAction { glyph: "close"; fallback: "×"; quiet: true; tip: "Hide panel"; onClicked: win.dismissed() }
@@ -535,6 +547,7 @@ Rectangle {
                 AiServices { ui: win; kinds: ["3d"] }
                 AiServices { ui: win; kinds: ["conversation", "tts"] }
                 AiApps { ui: win }
+                AiExtensions { ui: win }
                 AiBackends { ui: win }
                 AiSettings { id: settingsView; ui: win }
                 AiRemote { id: remoteView; ui: win }

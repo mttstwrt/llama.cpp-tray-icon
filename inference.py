@@ -12,6 +12,7 @@ import subprocess
 import sys
 import tempfile
 
+import extensions
 import packages
 import panel_tools
 import gpus
@@ -832,8 +833,8 @@ def model_count(spec):
                for path in (base / folder).rglob('*') if path.suffix.lower() in WEIGHTS and path.is_file())
 
 
-PAGES = ('home', 'chat', 'models', 'storage', 'image', '3d', 'voice', 'apps', 'backends', 'settings',
-         'hermes', 'servers', 'connections')
+PAGES = ('home', 'chat', 'models', 'storage', 'image', '3d', 'voice', 'apps', 'extensions', 'backends',
+         'settings', 'hermes', 'servers', 'connections')
 
 
 def save_ui(data):
@@ -922,6 +923,8 @@ def dispatch(action, key, data):
             ram, gpu = ram + held_ram, gpu + held_gpu if gpu else gpu
             now = dict(ram=held_ram, gpu=held_gpu)
         return guidance.inspect_model(key, data, ram, gpu, machine, now) | dict(reclaimed=reclaimed)
+    if action == 'extensions':
+        return extensions.inventory()
     if action == 'launch-app':
         return panel_tools.launch_app(data['id'], terminal)
     if action == 'updates':

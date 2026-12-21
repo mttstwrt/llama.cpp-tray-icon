@@ -4,7 +4,8 @@ Open the same QuickShell panel from your top bar, keyboard, application launcher
 or system tray. **Home** shows monitored agent activity, GPU memory by service and a card for the chat
 engine, every image, 3D and voice service, and your AI apps. Start, stop or open
 a service from its card. Click a card for its page in the sidebar: **Chat**
-(local LLM engines), **Models**, **Storage**, **Image**, **3D**, **Voice** and **Apps**. **Backends** at the
+(local LLM engines), **Models**, **Storage**, **Image**, **3D**, **Voice**, **Apps** and
+**Extensions** (the MCP servers and skills each agent app can use). **Backends** at the
 bottom installs and updates chat engines and shows a badge when updates exist.
 **Settings** below it chooses the AI home, the model download folder and the terminal.
 Escape returns to Home, then closes the panel. The panel reopens on the last page.
@@ -368,6 +369,29 @@ live under `$XDG_RUNTIME_DIR/inference-panel/activity` (fallback
 discards prompt, tool input and output and transcript contents. Disable **Show project names** to omit folder names.
 Run `python3 monitor.py snapshot` for local diagnostics without an account
 request. The embedded button updates while closed. No extra daemon is needed.
+
+### Extensions: MCP servers and skills
+
+**Extensions** lists, read-only, the MCP servers and skills each installed
+agent app can use, as a grid with one column per app. A dash means the app
+does not have it; a lettered badge means apps set it up differently (apps
+with the same letter share a setup). **Differences only** keeps the rows that
+some app lacks or sets up differently. Hover a cell for where it comes from.
+
+| App | MCP servers | Skill folders, in the order the app reads them |
+| --- | --- | --- |
+| Claude Code | `~/.claude.json` (user scope) and enabled plugins' `.mcp.json` | `~/.claude/skills` |
+| Codex | `$CODEX_HOME/config.toml` | `~/.agents/skills`, `$CODEX_HOME/skills` |
+| OpenCode | `opencode.json` (`mcp.servers`) | `opencode/skills`, `opencode/skill`, `~/.claude/skills`, `~/.agents/skills` |
+| Antigravity CLI | `~/.gemini/config/mcp_config.json` | `~/.gemini/config/skills`, `~/.gemini/antigravity-cli/skills`, `~/.gemini/skills` |
+| Claude Desktop | `claude_desktop_config.json` | none |
+
+A server shows its transport and its program and package, or its host.
+Arguments, environment values, headers and URL paths are never shown; a
+digest of them only tells setups apart. Skills compare by their `SKILL.md`,
+and a link icon marks a symlinked folder. Project files, claude.ai connectors
+and JSONC configurations are not read. The buttons under the grid open each
+file or folder. Change servers and skills in the apps, then refresh.
 
 ### Launchers and updates
 
