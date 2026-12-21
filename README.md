@@ -372,7 +372,10 @@ request. The embedded button updates while closed. No extra daemon is needed.
 ### Launchers and updates
 
 **Apps** lists installed shortcuts with their desktop icons (or an initial when
-none is found). When a chat engine is listening, OpenCode offers **With <engine>**:
+none is found). Codex, Antigravity and OpenCode install no icon of their own, so
+the panel falls back to logos in `panel/icons` (Codex and Antigravity from the
+MIT-licensed [Lobe Icons](https://github.com/lobehub/lobe-icons), OpenCode from
+opencode.ai) when the icon theme has none. When a chat engine is listening, OpenCode offers **With <engine>**:
 it runs Set up OpenCode for that engine and then opens OpenCode. Codex,
 Claude Code, Antigravity CLI (`agy`) and OpenCode use the configured terminal.
 Claude Desktop, Antigravity, ChatGPT and T3 Code (including Nightly) launch

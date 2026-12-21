@@ -17,7 +17,8 @@ Button {
                 if (path) return path
             }
         }
-        return ""
+        // A logo the backend ships for apps without a desktop entry or theme icon.
+        return app.logo ? "file://" + app.logo : ""
     }
     implicitWidth: size + 8
     implicitHeight: size + 8

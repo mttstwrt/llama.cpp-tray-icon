@@ -24,6 +24,8 @@ APPS = {
     't3': ('T3 Code', 'Desktop', ('t3code', 't3code-nightly', 't3-code'),
            ('com.t3tools.T3Code', 't3code', 't3code-nightly')),
 }
+# Logos for apps that install no desktop entry or theme icon, by icon name.
+LOGOS = Path(__file__).resolve().parent / 'panel/icons'
 
 
 def resolve_app(key):
@@ -31,8 +33,13 @@ def resolve_app(key):
     for command in commands:
         path = shutil.which(command)
         if path:
-            # Icon names are hints for the panel's desktop-entry lookup.
-            return dict(id=key, name=name, mode=mode, icons=list(icons)), path
+            # Icon names are hints for the panel's desktop-entry lookup; the
+            # logo is its fallback, an absolute path so a copied panel finds it.
+            app = dict(id=key, name=name, mode=mode, icons=list(icons))
+            logo = next((LOGOS / f'{icon}.svg' for icon in icons if (LOGOS / f'{icon}.svg').is_file()), None)
+            if logo:
+                app['logo'] = str(logo)
+            return app, path
     return None
 
 
