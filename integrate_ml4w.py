@@ -29,6 +29,7 @@ BLOCK = '''
         id: cAi
         AiButton {
             id: control
+            monitor: aiCard.monitor
             selected: root.aiOpen
             onClicked: root.aiOpen = !root.aiOpen
             Component.onCompleted: root.aiButton = control
@@ -68,6 +69,11 @@ def patch_bar(text):
             raise ValueError('Unexpected AI panel layout')
         if anchor + '        theme: Theme\n' not in text:
             text = text.replace(anchor, anchor + THEME, 1)
+        button = '            selected: root.aiOpen'
+        if 'AiButton {' in text and 'monitor: aiCard.monitor' not in text:
+            if text.count(button) != 1:
+                raise ValueError('Unexpected AI button layout')
+            text = text.replace(button, '            monitor: aiCard.monitor\n' + button)
         return text
     changes = [
         ('active: root.barExpanded || root.calendarOpen', 'active: root.barExpanded || root.calendarOpen || root.aiOpen'),

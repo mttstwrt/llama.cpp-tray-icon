@@ -29,7 +29,10 @@ Rectangle {
         {id: "image", label: "Image", glyph: "image", kinds: ["image"]},
         {id: "3d", label: "3D", glyph: "view_in_ar", kinds: ["3d"]},
         {id: "voice", label: "Voice", glyph: "graphic_eq", kinds: ["conversation", "tts"]},
-        {id: "apps", label: "Apps", glyph: "apps"}
+        {id: "apps", label: "Apps", glyph: "apps"},
+        {id: "hermes", label: "Hermes", glyph: "smart_toy"},
+        {id: "connections", label: "Connections", glyph: "cable"},
+        {id: "servers", label: "Servers", glyph: "lan"}
     ]
     readonly property var footers: ({
         home: "Click a card for details. Start uses each service's saved settings.",
@@ -43,6 +46,11 @@ Rectangle {
         settings: "Environment variables override these. Saved changes apply to the next action."
     })
     property string page: "home"
+    readonly property AiNetwork network: AiNetwork { ui: win }
+    readonly property bool remotePage: ["servers","connections","hermes"].includes(page) ||
+        (network.remote && !["settings","backends"].includes(page))
+    function showServer(name, target) { network.location = name; go(target || "servers") }
+    readonly property AiMonitor monitor: AiMonitor { ui: win }
     property var db: null
     property var serverStates: ({})
     property var usage: ({})
@@ -85,13 +93,16 @@ Rectangle {
 
     // Navigation
     function go(name) {
+        if (["settings","backends"].includes(name)) network.location = "All locations"
         page = name
         message = ""
         remember.restart()
+        if (remotePage) return
         if (name === "models") loadLibrary()
         if (name === "storage") loadStorage()
         if (name === "settings") loadPreferences()
     }
+    function showMonitoring() { go("settings"); settingsView.showMonitoring() }
     function loadPreferences() {
         if (job.running) afterJob = "preferences"
         else request("preferences")
@@ -299,16 +310,18 @@ Rectangle {
     Component.onCompleted: if (visible) { request("catalog"); refresh() }
     onVisibleChanged: {
         if (visible) {
+            monitor.load()
+            if (network.rows.length) network.refresh()
             if (!db) request("catalog")
             refresh()
             delay.restart()
             forceActiveFocus()
-        } else { tokens.close(); picker.close(); confirm.close(); choices.close(); pull.close(); finderSheet.close(); locations.close() }
+        } else { remoteView.closeSheets(); tokens.close(); picker.close(); confirm.close(); choices.close(); pull.close(); finderSheet.close(); locations.close() }
     }
     Shortcut {
         sequence: "Escape"
         enabled: win.visible && !tokens.visible && !confirm.visible && !picker.visible && !choices.visible && !pull.visible
-            && !finderSheet.visible && !locations.visible
+            && !finderSheet.visible && !locations.visible && !remoteView.sheetOpen
         onActivated: win.page === "home" ? win.dismissed() : win.go("home")
     }
     Timer { interval: 3500; running: win.visible; repeat: true; onTriggered: win.refresh() }
@@ -423,10 +436,21 @@ Rectangle {
             }
             AiText { text: "AI control panel"; font.pixelSize: 22; font.weight: Font.Bold }
             Item { Layout.fillWidth: true }
+            ComboBox {
+                visible: win.network.rows.length > 0
+                Layout.preferredWidth: 166
+                Accessible.name: "Environment"
+                model: win.network.locations
+                currentIndex: model.indexOf(win.network.location)
+                onActivated: index => {
+                    win.network.location = model[index]
+                    win.go(["settings","backends"].includes(win.page) ? "home" : win.page)
+                }
+            }
             AiMeter {
                 Layout.preferredWidth: 170
                 Layout.fillWidth: false
-                visible: !!win.usage.gpu
+                visible: !win.network.remote && !!win.usage.gpu
                 label: "GPU"
                 used: win.usage.gpu ? win.usage.gpu.used : 0
                 total: win.usage.gpu ? win.usage.gpu.total : 0
@@ -434,7 +458,7 @@ Rectangle {
             AiMeter {
                 Layout.preferredWidth: 170
                 Layout.fillWidth: false
-                visible: !!win.usage.ram
+                visible: !win.network.rows.length && !!win.usage.ram
                 label: "RAM"
                 used: win.usage.ram ? win.usage.ram.used : 0
                 total: win.usage.ram ? win.usage.ram.total : 0
@@ -443,7 +467,8 @@ Rectangle {
                 glyph: "refresh"; fallback: "⟳"; quiet: true; tip: "Refresh"
                 enabled: !job.running
                 onClicked: {
-                    win.request("catalog"); win.refresh()
+                    win.network.refresh(); win.request("catalog"); win.refresh()
+                    if (win.remotePage) return
                     if (win.page === "models") win.afterJob = "library"
                     if (win.page === "storage") win.afterJob = "storage"
                 }
@@ -466,10 +491,15 @@ Rectangle {
                     model: win.pages
                     AiNavItem {
                         required property var modelData
+                        visible: modelData.id === "hermes" ? win.network.hermes || selected :
+                            modelData.id === "servers" ? win.network.rows.length > 0 || selected :
+                            modelData.id === "connections" ? win.network.clients.some(c => c.providers.length || c.rollback) || selected : true
+                        implicitHeight: win.network.rows.length || win.network.hermes ? 33 : 40
                         text: modelData.label
                         glyph: modelData.glyph
                         selected: win.page === modelData.id
-                        status: win.pageStatus(modelData.id)
+                        status: win.network.remote ? "" : win.pageStatus(modelData.id)
+                        badge: modelData.id === "apps" && win.monitor.attention ? String(win.monitor.attention) : ""
                         onClicked: win.go(modelData.id)
                     }
                 }
@@ -494,7 +524,8 @@ Rectangle {
                 Layout.fillWidth: true
                 Layout.fillHeight: true
                 Layout.minimumHeight: 0
-                currentIndex: win.pages.map(p => p.id).concat(["backends", "settings"]).indexOf(win.page)
+                readonly property var localPages: win.pages.map(p => p.id).filter(id => !["hermes","connections","servers"].includes(id)).concat(["backends", "settings"])
+                currentIndex: win.remotePage ? localPages.length : localPages.indexOf(win.page)
                 enabled: !!win.db && !job.running
                 AiHome { ui: win }
                 AiChat { ui: win }
@@ -505,7 +536,8 @@ Rectangle {
                 AiServices { ui: win; kinds: ["conversation", "tts"] }
                 AiApps { ui: win }
                 AiBackends { ui: win }
-                AiSettings { ui: win }
+                AiSettings { id: settingsView; ui: win }
+                AiRemote { id: remoteView; ui: win }
             }
         }
 
@@ -523,7 +555,7 @@ Rectangle {
                 color: win.failed && win.message ? AiStyle.danger : AiStyle.soft
                 text: job.running ? "Working…" : win.message || (win.page === "backends"
                     ? (win.lastCheck ? "Last check " + win.lastCheck + "  ·  " : "") + "Checks every 12 hours."
-                    : win.footers[win.page] || "")
+                    : win.remotePage ? "Only operations supported by this connection are available." : win.footers[win.page] || "")
             }
         }
     }

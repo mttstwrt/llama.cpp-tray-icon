@@ -1,0 +1,19 @@
+{
+  "bind": "127.0.0.1",
+  "port": 9741,
+  "tokens": {
+    "PANEL_VIEW_TOKEN": ["read"],
+    "PANEL_OPERATOR_TOKEN": ["read", "manage", "logs", "configure"]
+  },
+  "hardware": false,
+  "clients": {
+    "research": {"kind": "hermes", "home": "/home/agent/.hermes/profiles/research", "providers": ["gpu"]},
+    "dev": {"kind": "opencode", "path": "/home/agent/.config/opencode/opencode.json", "providers": ["gpu"]}
+  },
+  "providers": {
+    "gpu": {"url": "https://inference.home.example/v1", "key_env": "LOCAL_MODEL_KEY"}
+  },
+  "services": {
+    "gateway": {"kind": "hermes", "unit": "hermes-gateway.service", "logs": false}
+  }
+}

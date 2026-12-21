@@ -1,0 +1,9 @@
+name: inference-panel
+version: "1.0"
+description: Report recent activity and token counts to a local SQLite file for the AI Control Panel.
+provides_hooks:
+  - pre_api_request
+  - post_api_request
+  - on_tool_start
+  - post_llm_call
+  - on_session_end

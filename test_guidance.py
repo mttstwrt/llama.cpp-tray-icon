@@ -326,7 +326,9 @@ class UsageTests(unittest.TestCase):
 
 class SetupTests(unittest.TestCase):
     def test_confirmed_commands_only(self):
-        with patch.object(app, 'status', return_value=dict(state='Stopped')), patch.object(app, 'terminal') as terminal:
+        # Exercise the initial checkout recipe even when Haru is installed on this PC.
+        with tempfile.TemporaryDirectory() as tmp, patch.dict('os.environ', HARU_SOURCE=str(Path(tmp)/'Haru')), \
+                patch.object(app, 'status', return_value=dict(state='Stopped')), patch.object(app, 'terminal') as terminal:
             data = dict(kind='install')
             command = app.dispatch('preview', 'haru', data)
             self.assertIn('higurashi-ai/Haru', command)

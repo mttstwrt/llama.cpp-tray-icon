@@ -50,6 +50,10 @@ ColumnLayout {
         installerMode = installer.stored || ""
     }
     onInfoChanged: reset()
+    function showMonitoring() {
+        monitoring.expanded = true
+        scroll.contentItem.contentY = 0
+    }
 
     component Card: Rectangle {
         default property alias content: body.data
@@ -80,6 +84,14 @@ ColumnLayout {
         ColumnLayout {
             width: scroll.availableWidth - 12
             spacing: 10
+
+            RowLayout {
+                Heading { text: "Remote servers" }
+                Item { Layout.fillWidth: true }
+                AiAction { text: "Servers"; compact: true; onClicked: page.ui.go("servers") }
+                AiAction { text: "Connections"; compact: true; onClicked: page.ui.go("connections") }
+            }
+            Card { AiMonitoring { id: monitoring; monitor: page.ui.monitor } }
 
             Card {
                 Heading { text: "AI home" }

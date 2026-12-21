@@ -13,7 +13,7 @@ Button {
     leftPadding: 12
     rightPadding: 12
     hoverEnabled: true
-    Accessible.name: text + (badge ? ", " + badge + " updates" : "") + (status ? ", " + status : "")
+    Accessible.name: text + (badge ? ", " + badge + (text === "Apps" ? " need attention" : " updates") : "") + (status ? ", " + status : "")
     contentItem: RowLayout {
         spacing: 10
         AiIcon {

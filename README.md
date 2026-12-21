@@ -1,7 +1,7 @@
 # AI Control Panel for Linux
 
 Open the same QuickShell panel from your top bar, keyboard, application launcher
-or system tray. **Home** shows GPU memory by service and a card for the chat
+or system tray. **Home** shows monitored agent activity, GPU memory by service and a card for the chat
 engine, every image, 3D and voice service, and your AI apps. Start, stop or open
 a service from its card. Click a card for its page in the sidebar: **Chat**
 (local LLM engines), **Models**, **Storage**, **Image**, **3D**, **Voice** and **Apps**. **Backends** at the
@@ -21,6 +21,18 @@ dependencies described below. Reviewed commands open in a terminal: by default
 the one `$TERMINAL` names, else the first installed of kitty, foot, Alacritty,
 Konsole, WezTerm, Ghostty, GNOME Terminal, Xfce Terminal, `xdg-terminal-exec` and
 xterm. Choose another on **Settings**.
+
+## Hermes and remote servers
+
+Open **Settings → Servers → Add API** to connect a Hermes profile, an OpenAI-compatible
+inference server, a llama.cpp router or a headless companion. The location selector
+appears when you register an API. **Connections** tests and changes the default
+model from the chosen Hermes or OpenCode client. No SSH access is needed.
+
+See [Homelab setup](deploy/README.md) for permissions, client-side testing, the
+optional observer plugin, container deployment and service management.
+For an embedded ML4W panel, refresh the QML files and restart QuickShell once
+as described under [ML4W](#ml4w-hyprland-and-quickshell).
 
 ## Settings
 
@@ -282,6 +294,82 @@ from each service process's DRM file descriptors (`/proc/<pid>/fdinfo`).
 When no GPU can be read, only RAM appears and Home says why.
 
 ## Apps and backend updates
+
+### Activity and usage
+
+Open **Apps → Monitoring** or **Settings → Monitoring → Configure**. Agent
+hooks and account queries start off. Each integration shows its changes before
+you apply them. Use the same switch to remove it, or **Repair** if a managed
+entry has gone missing. The panel preserves unrelated hooks. Turn integrations
+off before moving the checkout, since hook commands use its absolute path.
+
+- **Codex sessions** adds [lifecycle hooks](https://learn.chatgpt.com/docs/hooks)
+  in `$CODEX_HOME/hooks.json` (default `~/.codex/hooks.json`). Start Codex,
+  run `/hooks` and review and trust the panel commands. Configured means the
+  entries exist. Only actual events establish that the hooks are running.
+- **Claude Code sessions** adds [event hooks](https://code.claude.com/docs/en/hooks)
+  in `$CLAUDE_CONFIG_DIR/settings.json` (default `~/.claude/settings.json`).
+  Restart Claude Code after changes. Hooks work in sessions started outside
+  the panel when they use the same home and runtime directories.
+- **OpenCode sessions** writes a plugin to
+  `$XDG_CONFIG_HOME/opencode/plugins/inference-panel-monitor.js` (or
+  `$OPENCODE_CONFIG_DIR/plugins`). It subscribes to OpenCode v2's server
+  events (session status, errors, permission and question requests, tool
+  starts) and forwards each one, without its contents, to the monitor.
+  Restart OpenCode, including any background server, after changes. The panel
+  refuses to replace a file there that it did not write. A subagent's
+  approvals and questions show on its parent session.
+- **Antigravity CLI sessions** adds one named hook, `inference-panel-monitor`, to
+  `~/.gemini/config/hooks.json` ([hooks](https://antigravity.google/docs/hooks)).
+  Start a new `agy` session and check `/hooks`. Antigravity has no event for
+  an approval prompt or a session's end: a tool that has not finished after
+  20 seconds shows **May need approval**, and a session disappears when its
+  `agy` process exits. Its questions (the `ask_question` tool) show as
+  **Awaiting input**.
+- **Codex account limits** uses the signed-in
+  [Codex app server](https://learn.chatgpt.com/docs/app-server) to read
+  account limits every five minutes while QuickShell runs. Failed checks
+  back off to 30 minutes. Refresh in Apps retries immediately.
+- **Claude Code status line** reads [usage windows](https://code.claude.com/docs/en/statusline)
+  when Claude Code supplies them. The wrapper passes original input to any
+  existing command and preserves its output. Otherwise it prints remaining
+  capacity. Refresh rereads the last local sample. Start a turn in Claude
+  Code to get new data. Limits depend on account type and client version.
+
+Each session shows its app and project, a state, what it is doing and for how
+long. **Awaiting approval**, **Awaiting input** and **Error** rows are
+highlighted. The line under the name gives the activity from the tool name
+(for example *Running a command*, *Editing files* or *Using github* for an
+MCP tool), what an approval is for (*Run a command*), why a turn failed
+(*Rate limited*, *Context full*), the number of tool calls in the turn and
+how long a finished turn took. Working counts from the start of the turn;
+other states count from when they began. Hover the bar button for the same
+summary per session.
+
+Home shows up to three sessions and each provider's lowest remaining
+percentage. Apps shows all reported windows. Samples older than ten minutes
+are marked stale, and expired windows disappear. Warnings default to 20%
+remaining and become critical at 5%. These are source-specific limits, not
+estimates of remaining desktop chat messages.
+
+On Wayland, desktop shortcuts focus a matching open window when available.
+Session **Focus** uses Hyprland process ancestry to locate a unique host
+window. It cannot select a terminal tab or tmux pane. **New** launches a new
+session when the original window cannot be identified. Resolve approvals in
+the original app. Only explicit input or permission events count toward the
+bar badge. A later tool, turn or end event clears the alert. Sessions with no
+events for an hour become unknown. Completed turns disappear after ten minutes
+or when the session exits.
+
+Monitoring preferences and any wrapped status command live in
+`$XDG_CONFIG_HOME/inference-panel/monitor.json`. Session metadata and usage
+live under `$XDG_RUNTIME_DIR/inference-panel/activity` (fallback
+`~/.cache/inference-panel/activity`). The monitor keeps tool names but
+discards prompt, tool input and output and transcript contents. Disable **Show project names** to omit folder names.
+Run `python3 monitor.py snapshot` for local diagnostics without an account
+request. The embedded button updates while closed. No extra daemon is needed.
+
+### Launchers and updates
 
 **Apps** lists installed shortcuts with their desktop icons (or an initial when
 none is found). When a chat engine is listening, OpenCode offers **With <engine>**:

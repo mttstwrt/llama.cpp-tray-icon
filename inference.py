@@ -832,7 +832,8 @@ def model_count(spec):
                for path in (base / folder).rglob('*') if path.suffix.lower() in WEIGHTS and path.is_file())
 
 
-PAGES = ('home', 'chat', 'models', 'storage', 'image', '3d', 'voice', 'apps', 'backends', 'settings')
+PAGES = ('home', 'chat', 'models', 'storage', 'image', '3d', 'voice', 'apps', 'backends', 'settings',
+         'hermes', 'servers', 'connections')
 
 
 def save_ui(data):

@@ -13,6 +13,8 @@ ColumnLayout {
     readonly property var held: Object.keys(usage.services || {}).map(k => ({name: ui.serviceName(k), value: usage.services[k]}))
     spacing: 14
 
+    AiActivity { ui: home.ui; compact: true }
+
     Rectangle {
         Layout.fillWidth: true
         implicitHeight: memory.implicitHeight + 28
@@ -93,6 +95,52 @@ ColumnLayout {
             rowSpacing: 12
             columnSpacing: 12
 
+            Repeater {
+                model: home.ui.network.selected
+                Button {
+                    id: host
+                    required property var modelData
+                    readonly property var info: home.ui.network.status[modelData.id] || {}
+                    readonly property int failures: (info.jobs || []).filter(j => ["failed","error","blocked_config"].includes(j.state)).length
+                    readonly property var clients: home.ui.network.consumers(modelData.id)
+                    readonly property string summary: {
+                        let parts = []
+                        if (failures) parts.push(failures+" failed job"+(failures === 1 ? "" : "s"))
+                        else if (info.jobs) parts.push(info.jobs.length+" scheduled jobs")
+                        for (let gpu of home.ui.network.hardware(modelData))
+                            parts.push(gpu.name+" "+(gpu.used/1024).toFixed(1)+"/"+(gpu.total/1024).toFixed(1)+" GiB")
+                        for (let s of info.services || []) parts.push(s.id+" · "+s.state)
+                        if (info.models?.length) parts.push(info.models.length+" models")
+                        if (clients.length) parts.push(clients.length+" configured")
+                        if (info.error && info.last) parts.push("Last seen "+info.last)
+                        return parts.join("   ·   ") || modelData.kind
+                    }
+                    Layout.columnSpan: 3
+                    Layout.fillWidth: true
+                    Layout.minimumWidth: 0
+                    implicitHeight: 58
+                    horizontalPadding: 14
+                    Accessible.name: modelData.name+" "+modelData.id+" "+summary
+                    onClicked: home.ui.showServer(modelData.name,modelData.kind === "hermes" ? "hermes" : "servers")
+                    background: Rectangle {
+                        color: host.hovered ? AiStyle.hover : AiStyle.fill
+                        radius: 14; border.color: host.visualFocus ? AiStyle.accent : AiStyle.line
+                    }
+                    contentItem: RowLayout {
+                        AiIcon { name: host.modelData.kind === "hermes" ? "smart_toy" : "dns"; size: 20; color: AiStyle.soft }
+                        ColumnLayout {
+                            spacing: 1
+                            AiText { Layout.fillWidth: true; text: host.modelData.name+" / "+host.modelData.id; font.weight: Font.DemiBold }
+                            AiText { Layout.fillWidth: true; text: host.summary; muted: true; color: host.failures ? AiStyle.warn : AiStyle.soft }
+                        }
+                        AiText {
+                            Layout.maximumWidth: 180
+                            text: host.info.error || host.info.state || "Checking…"
+                            muted: true; color: host.info.error ? AiStyle.danger : AiStyle.accent
+                        }
+                    }
+                }
+            }
             AiTile {
                 id: chat
                 readonly property string engine: home.ui.activeChat
@@ -181,7 +229,7 @@ ColumnLayout {
                         required property var modelData
                         app: modelData
                         size: 30
-                        onActivated: home.ui.request("launch-app", {id: modelData.id})
+                        onActivated: home.ui.monitor.open(modelData.id, home.ui.monitor.windowFor(modelData.id))
                     }
                 }
             }
